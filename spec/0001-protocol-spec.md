@@ -1,0 +1,228 @@
+# 0001 — Journal Escrow Protocol Specification (v1 draft)
+
+> **Status:** DRAFT — pending approval before any `backend/` / `frontend/` code is generated.
+> The gift-card worked example shipped by `cardano-init` (`spec/giftcard.md`,
+> `on-chain/validators/giftcard.ak`, `off-chain/src/contract*.ts`) is **retired**
+> by this protocol and will be replaced in a follow-up change (SDD gating rule).
+
+## 1. Context
+
+**Journal Escrow** is a non-custodial conditional-escrow protocol for Cardano
+(preprod in this hackathon). An **initiator** locks value at a script address
+guarded by an Aiken spend validator; the value moves **only** through three
+explicit, on-chain-gated branches — *Release*, *Refund*, *Cancel* — and every
+transition is recorded as an auditable **journal entry** by the off-chain BFF.
+
+### Goals
+
+- Zero custody of funds: value is always either in a party's wallet or at the
+  validator's script address, never in an operator-controlled account.
+- Every state transition is **deterministic and time-bounded** on-chain.
+- A protocol fee (basis points, charged on Release) funds sustainable
+  operation; the fee sink is a fixed validator parameter (auditable).
+- The off-chain BFF maintains a live, replayable journal (no external DB in
+  MVP) that powers the real-time dashboard.
+
+### Actors
+
+| Actor | Role |
+|---|---|
+| **Initiator** | Locks value, may Release (approve delivery) or receive Refund/Cancel value. |
+| **Beneficiary** | Receives value on Release; co-signs Cancel. |
+| **Protocol** | Fixed fee sink address (validator parameter) collecting fee on Release. |
+| **Journal (BFF)** | Watches the chain, emits journal entries, serves REST + WebSocket to the dashboard. |
+| **Arbitrator** | *(Extension, out of MVP scope)* dispute resolver, see §9. |
+
+### Assets
+
+- Escrows may lock **lovelace and/or native tokens** (any assets expressible in
+  a UTxO value). No protocol-native token minting in the MVP.
+- **Journal entries** are off-chain records derived from on-chain transitions;
+  they carry no value themselves.
+
+## 2. On-chain data model
+
+### 2.1 Validator `escrow` (spend) — new, protocol-owned
+
+Parameters (fixed per deployment, baked into the script):
+
+```
+feeSink: Address        # protocol treasury that receives the fee on Release
+```
+
+Inline datum `Terms`:
+
+```
+Terms {
+  initiator   : Credential,       # key hash of the party that locked the value
+  beneficiary : Credential,       # key hash of the party paid on Release
+  deadline    : Slot,             # refund time-lock; 0 disables the Refund branch
+  feeBps      : Int,              # protocol fee in basis points, domain 0..=10000
+  journalRef  : ByteArray        # off-chain traceability tag, size <= 32 bytes
+}
+```
+
+Redeemer `Action`:
+
+```
+Release   # con 0
+Refund    # con 1
+Cancel    # con 2
+```
+
+### 2.2 Validator rules (VR)
+
+**Datums out of domain are unspendable** (top of every branch, checked first):
+`feeBps in 0..=10000`, `deadline >= 0`, `journalRef.size <= 32`.
+
+- **VR-1 (Release).** The transaction must:
+  - carry the `escrow.spend` redeemer with constructor `Release`;
+  - have `initiator` among the redeemer's required signers;
+  - produce an output of the *net value* to the beneficiary address
+    (`net = value − fee`, per-asset `fee = floor(value * feeBps / 10000)`),
+    and an output of exactly `fee` to `feeSink`.
+  - The beneficiary does **not** sign Release; the initiator approves delivery.
+- **VR-2 (Refund).** Only if `deadline > 0` and the transaction's
+  `invalidBefore == deadline`. No signature requirement. The full value is
+  produced as an output to the initiator address.
+- **VR-3 (Cancel).** The redeemer's required signers must contain **both**
+  `initiator` and `beneficiary`. The full value is produced as an output to the
+  initiator address.
+- **VR-4 (Termination).** No transaction may produce a new output at the
+  `escrow` script address (a terminal branch never re-locks).
+- **VR-5 (No minting/burning).** Transactions spending the escrow UTxO must not
+  mint or burn.
+
+## 3. Transactions
+
+### T1 — Create (off-chain only; no validator)
+
+| | |
+|---|---|
+| Inputs | Funding UTxOs of the initiator. |
+| Outputs | One UTxO at `escrow(feeSink)` holding `amount`, inline datum `Terms`. |
+| Signers | Initiator (pays fees). |
+
+Off-chain pre-validation (builder enforces): `feeBps in 0..=10000`,
+`journalRef` size, `initiator != beneficiary`.
+
+### T2 — Release
+
+| | |
+|---|---|
+| Inputs | The escrow UTxO. |
+| Redeemer | `Release`. |
+| Outputs | `net` to beneficiary address + `fee` to `feeSink`. |
+| Signers | Initiator. |
+
+### T3 — Refund
+
+| | |
+|---|---|
+| Inputs | The escrow UTxO. |
+| Redeemer | `Refund`, with `txInvalidBefore = deadline`. |
+| Outputs | Full value to initiator address. |
+| Signers | (any party or the protocol may submit; no witness required.) |
+
+### T4 — Cancel
+
+| | |
+|---|---|
+| Inputs | The escrow UTxO. |
+| Redeemer | `Cancel`. |
+| Outputs | Full value to initiator address. |
+| Signers | Initiator **and** beneficiary. |
+
+## 4. Functional requirements (EARS)
+
+| ID | Requirement |
+|---|---|
+| **FR-1** | When the initiator requests an escrow creation with terms `T` and value `V`, the system shall build a transaction producing one UTxO at the `escrow` script address holding `V` with inline datum `T`, and reject (off-chain) terms outside §2.2 domains. |
+| **FR-2** | When the initiator requests a release of escrow `E`, the system shall build a transaction with redeemer `Release`, a net-value output to the beneficiary and an exact-fee output to the `feeSink`, signed by the initiator. |
+| **FR-3** | When a refund is requested for escrow `E` with `deadline > 0`, the system shall build a transaction with redeemer `Refund` and `invalidBefore = deadline`, producing the full value to the initiator. |
+| **FR-4** | When both parties request cancellation of escrow `E`, the system shall build a transaction with redeemer `Cancel` carrying both signatures, producing the full value to the initiator. |
+| **FR-5** | While the BFF is running, it shall poll the preprod provider (Blockfrost/Koios-compatible, key from `.env`) for UTxOs at the `escrow` script address and for the spend transactions of known escrows, and shall emit one **journal entry** per transition: `{ escrowId, action, slot, txHash, value, fee, initiator, beneficiary }`, where `escrowId = createTxHash:outputIndex`. |
+| **FR-6** | The BFF shall serve journal entries and escrow states over REST (`GET /api/escrows`, `GET /api/escrows/:id`, `GET /api/journal`) and push new entries over a WebSocket channel (`ws /journal`). |
+| **FR-7** | While the dashboard is open, it shall display, per escrow: current state (Locked / Released / Refunded / Cancelled / Expired), the value timeline, fee, parties, slots, and a link to the transaction on a Cardano explorer. |
+| **FR-8** | Where the provider key in `.env` is missing, the dashboard shall remain readable (journal from BFF memory where available) and the BFF shall log a warning; no crash. |
+
+## 5. Non-functional requirements (EARS)
+
+| ID | Requirement |
+|---|---|
+| **NFR-1** | The validators shall be deterministic; `just build` and `just test` shall pass, including `aiken check` unit **and property** tests covering every VR branch (happy, out-of-domain datum, wrong signer, wrong fee, early refund, double-branch). |
+| **NFR-2** | The frontend shall run against **preprod** with a single command documented in the README (`just frontend`), a committed `.env.example`, and an externally provided provider key. |
+| **NFR-3** | The BFF shall require no external database in the MVP: the journal is kept in memory and is replayable by re-scanning the chain for the script address. |
+| **NFR-4** | No secret shall be committed; `.env.example` documents every variable (`PROVIDER_KEY`, `CARDANO_NETWORK=preprod`, ports). |
+| **NFR-5** | The off-chain builders for T1–T4 shall be importable by both the Node BFF and the browser frontend (framework-agnostic, per the off-chain component contract). |
+
+## 6. Invariants (security)
+
+- **INV-1 Value preservation.** In every terminal transaction, outputs addressed
+  to protocol participants sum to the consumed value (fee is part of the split,
+  never a side-stream). The ledger enforces balance; VR-4/VR-5 remove the
+  re-lock and mint vectors.
+- **INV-2 Branch exclusivity.** An escrow UTxO is consumed at most once (ledger
+  property) and each transaction carries exactly one `Action`.
+- **INV-3 Time bound.** Refund is impossible before `deadline`: the ledger
+  enforces `invalidBefore` as a lower submission bound and VR-2 asserts
+  equality. `deadline = 0` disables the branch (only Release/Cancel can close
+  such escrows).
+- **INV-4 Fee bound.** `fee = floor(value * feeBps / 10000)` with `feeBps <= 10000`
+  (checked on spend, so an out-of-domain datum is unspendable rather than
+  drainable).
+- **INV-5 No self-service drain.** Release pays the *beneficiary* only; the
+  *initiator* only signs. An attacker without the initiator key cannot move
+  value anywhere.
+
+## 7. Journal data model (off-chain)
+
+```ts
+type JournalEntry = {
+  escrowId: string;        // `${createTxHash}:${outputIndex}`
+  action: "created" | "released" | "refunded" | "cancelled";
+  slot: number;
+  txHash: string;
+  value: Assets;          // lovelace + native tokens
+  fee?: Assets;           // present on released
+  initiator: string;      // key hash hex
+  beneficiary: string;
+  deadline: number;       // 0 = disabled
+  journalRef: string;
+};
+```
+
+## 8. ContractsLibrary mapping (composition, honest scope)
+
+- **Core `escrow` validator is new protocol code** — escrow is a *candidate*
+  (not yet a shipped contract) in the ContractsLibrary catalog. This is the
+  "new functionality" the judges evaluate.
+- **Intended composition points** (confirmed by SPIKE-001 against the current
+  `@contracts-library/meshjs@next` / `contracts-library-aiken` releases):
+  - *Smart wallet* building block → candidate replacement of the ad-hoc
+    dual-signature check in VR-3 (Cancel).
+  - *Settings* building block → candidate home for protocol configuration
+    (default `feeBps`, `feeSink`) instead of raw validator parameters.
+  - CL off-chain builder conventions + specs + formal-proof references in the
+    README security section.
+- If a CL component is not usable at the current release, we **document the
+  fallback** (our own Aiken predicate + MeshJS builder) and keep the
+  `cardano-init` monorepo structure intact. The tools criterion is met by
+  correct use of `cardano-init` + `contracts-library`, not by forced
+  composition of unavailable parts.
+
+## 9. Out of scope (MVP) / extensions
+
+- **Arbitration flow** (`Dispute` + adjudicator resolution) — SPIKE-003; datum
+  slot `arbitrator` is deliberately absent in v1.
+- Partial releases; multi-milestone escrows; RWA-specific metadata.
+- Persistent journal (DB) — chain replay covers it.
+
+## 10. Open spikes
+
+| ID | Question | Exit criteria |
+|---|---|---|
+| SPIKE-001 | Current ContractsLibrary API surface (Aiken predicates + MeshJS builders, npm `@next`). | One CL predicate or builder actually composed into T1–T4, or a documented fallback + reason. |
+| SPIKE-002 | Preprod provider streaming vs. polling for FR-5 (Blockfrost/Koios preprod). | Journal latency measurement + chosen strategy in `backend/`. |
+| SPIKE-003 | Arbitration extension (optional, post-MVP). | Spec delta + validator test, if time permits. |
+| SPIKE-004 | Devnet e2e on Windows (Yaci DevKit is macOS/Linux only; WSL2 or CI-Linux). | `just test` with a *live* devnet green on one team machine; CI green on Linux. |
