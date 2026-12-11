@@ -54,13 +54,19 @@ Inline datum `Terms`:
 
 ```
 Terms {
-  initiator   : Credential,       # key hash of the party that locked the value
-  beneficiary : Credential,       # key hash of the party paid on Release
-  deadline    : Slot,             # refund time-lock; 0 disables the Refund branch
-  feeBps      : Int,              # protocol fee in basis points, domain 0..=10000
+  initiator   : Credential,       # pluggable CL credential (key or script)
+  beneficiary : Credential,       # pluggable CL credential (key or script)
+  deadline_ms : Int,             # refund time-lock in POSIX ms; 0 disables Refund
+  feeBps      : Int,             # protocol fee in basis points, domain 0..=10000
   journalRef  : ByteArray        # off-chain traceability tag, size <= 32 bytes
 }
 ```
+
+> SPIKE-001 finding: credentials use the ContractsLibrary `Credential`
+> (`VerificationKey | Script`), so the protocol composes with plain keys,
+> multisig, DAOs or smart wallets without validator changes. The time model is
+> Plutus-v3 intervals: `deadline_ms` is **POSIX ms** and bounds the spending
+> transaction's `validity_range` (see VR-2), matching MeshJS `validFrom`.
 
 Redeemer `Action`:
 
@@ -73,7 +79,7 @@ Cancel    # con 2
 ### 2.2 Validator rules (VR)
 
 **Datums out of domain are unspendable** (top of every branch, checked first):
-`feeBps in 0..=10000`, `deadline >= 0`, `journalRef.size <= 32`.
+`feeBps in 0..=10000`, `deadline_ms >= 0`, `journalRef.size <= 32`.
 
 - **VR-1 (Release).** The transaction must:
   - carry the `escrow.spend` redeemer with constructor `Release`;
@@ -82,9 +88,10 @@ Cancel    # con 2
     (`net = value − fee`, per-asset `fee = floor(value * feeBps / 10000)`),
     and an output of exactly `fee` to `feeSink`.
   - The beneficiary does **not** sign Release; the initiator approves delivery.
-- **VR-2 (Refund).** Only if `deadline > 0` and the transaction's
-  `invalidBefore == deadline`. No signature requirement. The full value is
-  produced as an output to the initiator address.
+- **VR-2 (Refund).** Only if `deadline_ms > 0` and the transaction's
+  `validity_range` is entirely after `deadline_ms` (Plutus-v3 interval: the tx
+  cannot be submitted before the deadline). No witness requirement. The full
+  value is produced as an output to the initiator address.
 - **VR-3 (Cancel).** The redeemer's required signers must contain **both**
   `initiator` and `beneficiary`. The full value is produced as an output to the
   initiator address.
@@ -120,7 +127,7 @@ Off-chain pre-validation (builder enforces): `feeBps in 0..=10000`,
 | | |
 |---|---|
 | Inputs | The escrow UTxO. |
-| Redeemer | `Refund`, with `txInvalidBefore = deadline`. |
+| Redeemer | `Refund`, with `validFrom = deadline_ms` (tx validity window starts at the deadline). |
 | Outputs | Full value to initiator address. |
 | Signers | (any party or the protocol may submit; no witness required.) |
 
@@ -139,7 +146,7 @@ Off-chain pre-validation (builder enforces): `feeBps in 0..=10000`,
 |---|---|
 | **FR-1** | When the initiator requests an escrow creation with terms `T` and value `V`, the system shall build a transaction producing one UTxO at the `escrow` script address holding `V` with inline datum `T`, and reject (off-chain) terms outside §2.2 domains. |
 | **FR-2** | When the initiator requests a release of escrow `E`, the system shall build a transaction with redeemer `Release`, a net-value output to the beneficiary and an exact-fee output to the `feeSink`, signed by the initiator. |
-| **FR-3** | When a refund is requested for escrow `E` with `deadline > 0`, the system shall build a transaction with redeemer `Refund` and `invalidBefore = deadline`, producing the full value to the initiator. |
+| **FR-3** | When a refund is requested for escrow `E` with `deadline_ms > 0`, the system shall build a transaction with redeemer `Refund` and `validFrom = deadline_ms`, producing the full value to the initiator. |
 | **FR-4** | When both parties request cancellation of escrow `E`, the system shall build a transaction with redeemer `Cancel` carrying both signatures, producing the full value to the initiator. |
 | **FR-5** | While the BFF is running, it shall poll the preprod provider (Blockfrost/Koios-compatible, key from `.env`) for UTxOs at the `escrow` script address and for the spend transactions of known escrows, and shall emit one **journal entry** per transition: `{ escrowId, action, slot, txHash, value, fee, initiator, beneficiary }`, where `escrowId = createTxHash:outputIndex`. |
 | **FR-6** | The BFF shall serve journal entries and escrow states over REST (`GET /api/escrows`, `GET /api/escrows/:id`, `GET /api/journal`) and push new entries over a WebSocket channel (`ws /journal`). |
@@ -164,10 +171,10 @@ Off-chain pre-validation (builder enforces): `feeBps in 0..=10000`,
   re-lock and mint vectors.
 - **INV-2 Branch exclusivity.** An escrow UTxO is consumed at most once (ledger
   property) and each transaction carries exactly one `Action`.
-- **INV-3 Time bound.** Refund is impossible before `deadline`: the ledger
-  enforces `invalidBefore` as a lower submission bound and VR-2 asserts
-  equality. `deadline = 0` disables the branch (only Release/Cancel can close
-  such escrows).
+- **INV-3 Time bound.** Refund is impossible before `deadline_ms`: the tx's
+  `validity_range` must be entirely after `deadline_ms` and the ledger enforces
+  it as a submission lower bound. `deadline_ms = 0` disables the branch (only
+  Release/Cancel can close such escrows).
 - **INV-4 Fee bound.** `fee = floor(value * feeBps / 10000)` with `feeBps <= 10000`
   (checked on spend, so an out-of-domain datum is unspendable rather than
   drainable).
@@ -185,36 +192,37 @@ type JournalEntry = {
   txHash: string;
   value: Assets;          // lovelace + native tokens
   fee?: Assets;           // present on released
-  initiator: string;      // key hash hex
-  beneficiary: string;
-  deadline: number;       // 0 = disabled
+  initiator: Credential;  // { kind: "key" | "script", hash }
+  beneficiary: Credential;
+  deadlineMs: number;     // 0 = refund disabled (POSIX ms)
   journalRef: string;
 };
 ```
 
-## 8. ContractsLibrary mapping (composition, honest scope)
+## 8. ContractsLibrary mapping (composition — verified by SPIKE-001)
 
 - **Core `escrow` validator is new protocol code** — escrow is a *candidate*
-  (not yet a shipped contract) in the ContractsLibrary catalog. This is the
+  (not a shipped contract) in the ContractsLibrary catalog. This is the
   "new functionality" the judges evaluate.
-- **Intended composition points** (confirmed by SPIKE-001 against the current
-  `@contracts-library/meshjs@next` / `contracts-library-aiken` releases):
-  - *Smart wallet* building block → candidate replacement of the ad-hoc
-    dual-signature check in VR-3 (Cancel).
-  - *Settings* building block → candidate home for protocol configuration
-    (default `feeBps`, `feeSink`) instead of raw validator parameters.
-  - CL off-chain builder conventions + specs + formal-proof references in the
-    README security section.
-- If a CL component is not usable at the current release, we **document the
-  fallback** (our own Aiken predicate + MeshJS builder) and keep the
-  `cardano-init` monorepo structure intact. The tools criterion is met by
-  correct use of `cardano-init` + `contracts-library`, not by forced
-  composition of unavailable parts.
+- **Verified composition (SPIKE-001, 6/6 green)** against current releases
+  (`@contracts-library/meshjs@0.2.0`, `contracts-library-aiken v0.2.0`):
+  - On-chain: `contracts_library/authorization.is_authorized` drives **Release**
+    (initiator) and **Cancel** (initiator + beneficiary) — pluggable
+    `Credential` (key or script). Refund uses the Plutus-v3 `validity_range`
+    interval time-lock. A scratch validator composed exactly this way passes
+    `aiken check`.
+  - Off-chain: T1–T4 are **new MeshJS builders** that reuse CL `common`
+    (`Credential`, `addressToData`, `option`) and `authorization`
+    (`authorizationParts` / `ScriptAuthorizer`) plus Mesh `TxBuilder`.
+- **Optional deeper composition (post-MVP, if time permits):** the CL
+  *Smart wallet* and *Settings* building blocks (documented in SPIKE-003).
+- README security section cites CL specs + formal-proof references where the
+  composed primitives are used.
 
 ## 9. Out of scope (MVP) / extensions
 
 - **Arbitration flow** (`Dispute` + adjudicator resolution) — SPIKE-003; datum
-  slot `arbitrator` is deliberately absent in v1.
+  `arbitrator` datum field is deliberately absent in v1.
 - Partial releases; multi-milestone escrows; RWA-specific metadata.
 - Persistent journal (DB) — chain replay covers it.
 
@@ -222,7 +230,7 @@ type JournalEntry = {
 
 | ID | Question | Exit criteria |
 |---|---|---|
-| SPIKE-001 | Current ContractsLibrary API surface (Aiken predicates + MeshJS builders, npm `@next`). | One CL predicate or builder actually composed into T1–T4, or a documented fallback + reason. |
+| SPIKE-001 | Current ContractsLibrary API surface (Aiken predicates + MeshJS builders, npm `@next`). | **DONE** — see `spec/spikes/spike-001/REPORT.md`; `is_authorized` + `Credential` composed, 6/6 green. |
 | SPIKE-002 | Preprod provider streaming vs. polling for FR-5 (Blockfrost/Koios preprod). | Journal latency measurement + chosen strategy in `backend/`. |
 | SPIKE-003 | Arbitration extension (optional, post-MVP). | Spec delta + validator test, if time permits. |
 | SPIKE-004 | Devnet e2e on Windows (Yaci DevKit is macOS/Linux only; WSL2 or CI-Linux). | `just test` with a *live* devnet green on one team machine; CI green on Linux. |
