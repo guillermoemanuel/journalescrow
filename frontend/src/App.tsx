@@ -8,6 +8,7 @@ import { EscrowActions } from "./components/EscrowActions";
 type WalletContextType = {
   connected: boolean;
   address: string | null;
+  networkId: number | null; // 0 = testnet/preprod, 1 = mainnet
   connect: (walletId: string) => Promise<void>;
   disconnect: () => void;
   signTx: (tx: string) => Promise<string>;
@@ -17,6 +18,7 @@ type WalletContextType = {
 export const WalletContext = createContext<WalletContextType>({
   connected: false,
   address: null,
+  networkId: null,
   connect: async () => {},
   disconnect: () => {},
   signTx: async () => "",
@@ -196,20 +198,46 @@ function HomeView({
 function WalletProvider({ children }: { children: React.ReactNode }) {
   const [connected, setConnected] = useState(false);
   const [address, setAddress] = useState<string | null>(null);
+  const [networkId, setNetworkId] = useState<number | null>(null);
 
   const connect = async (walletId: string) => {
     try {
-      const wallet = (window as any).cardano?.[walletId];
-      if (!wallet) {
-        throw new Error(`Wallet ${walletId} not found`);
+      const cardano = (window as any).cardano;
+      if (!cardano) {
+        throw new Error(
+          "No Cardano wallet detected. Please install a wallet extension first.",
+        );
       }
 
-      const api = await wallet.enable();
-      const addresses = await api.getUsedAddresses();
-      if (addresses.length > 0) {
-        setAddress(addresses[0]);
-        setConnected(true);
+      const wallet = cardano[walletId];
+      if (!wallet) {
+        throw new Error(
+          `Wallet "${walletId}" not found. Please make sure it's installed and enabled.`,
+        );
       }
+
+      // Enable the wallet (CIP-30)
+      const api = await wallet.enable();
+
+      // Get used addresses
+      const addresses = await api.getUsedAddresses();
+      if (!addresses || addresses.length === 0) {
+        throw new Error(
+          "No addresses found in wallet. Please create or restore a wallet first.",
+        );
+      }
+
+      // Get network id (CIP-30)
+      let netId: number | null = null;
+      try {
+        netId = await api.getNetworkId();
+      } catch (e) {
+        console.warn("Could not detect network id:", e);
+      }
+
+      setAddress(addresses[0]);
+      setNetworkId(netId);
+      setConnected(true);
     } catch (err) {
       console.error("Failed to connect:", err);
       throw err;
@@ -219,6 +247,7 @@ function WalletProvider({ children }: { children: React.ReactNode }) {
   const disconnect = () => {
     setConnected(false);
     setAddress(null);
+    setNetworkId(null);
   };
 
   const signTx = async (_tx: string) => {
@@ -233,7 +262,7 @@ function WalletProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <WalletContext.Provider
-      value={{ connected, address, connect, disconnect, signTx, submitTx }}
+      value={{ connected, address, networkId, connect, disconnect, signTx, submitTx }}
     >
       {children}
     </WalletContext.Provider>
