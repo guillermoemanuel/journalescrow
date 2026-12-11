@@ -1,23 +1,15 @@
 import { existsSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
-import { MeshWallet, YaciProvider } from "@meshsdk/core";
+import { deserializeAddress, MeshWallet, YaciProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
-import { GiftCardContract, hasBundledBlueprint } from "./contract.js";
+import {
+  type Credential,
+  EscrowContract,
+  hasBundledBlueprint,
+} from "./contract.js";
 import { resolveNetwork } from "./node.js";
-
-// End-to-end integration test: a full mint→lock→redeem round-trip against a
-// real local devnet (Yaci DevKit). It is gated so it runs ONLY when a devnet is
-// available and the on-chain blueprint has been built:
-//
-//   • INDEXER_URL — written to ../.env by `just -f test/Justfile dev`, or
-//     exported by the testing component's ephemeral `just test`.
-//   • a bundled blueprint — produced by the on-chain `just build`.
-//
-// Otherwise it skips, so `just test` stays green with no devnet. This file ends
-// in `.test.ts`, so it is excluded from the library build (tsconfig) and never
-// reaches the importable package — only the unit-tested `contract.ts` does.
 
 for (const path of ["../.env", ".env.local", ".env"]) {
   if (existsSync(path)) loadDotenv({ path, override: false });
@@ -26,17 +18,10 @@ for (const path of ["../.env", ".env.local", ".env"]) {
 const indexerUrl = (process.env.INDEXER_URL ?? "").trim();
 const adminUrl = (process.env.YACI_ADMIN_URL ?? "http://localhost:10000").trim();
 const canRun = indexerUrl !== "" && hasBundledBlueprint();
-
-// When set (by the end-to-end CI smoke test), a skip is a failure — but only
-// once a devnet is actually live (INDEXER_URL set). The top-level `just test`
-// also runs this suite standalone with no devnet (blank INDEXER_URL) before the
-// devnet phase; that skip is expected and must stay green. So strict mode fails
-// only when the devnet is up yet the round-trip still can't run (e.g. the
-// on-chain blueprint wasn't bundled) — a real, actionable breakage.
 const requireDevnet = (process.env.CARDANO_INIT_REQUIRE_DEVNET ?? "").trim() !== "";
 
 if (requireDevnet && indexerUrl !== "" && !hasBundledBlueprint()) {
-  describe("GiftCard round-trip on a Yaci devnet", () => {
+  describe("Journal Escrow round-trip on a Yaci devnet", () => {
     it("must run under CARDANO_INIT_REQUIRE_DEVNET (devnet is live)", () => {
       throw new Error(
         "Devnet is live but no bundled blueprint — build the on-chain component first.",
@@ -47,7 +32,6 @@ if (requireDevnet && indexerUrl !== "" && !hasBundledBlueprint()) {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Poll `fn` until `ok(result)` or we run out of tries. */
 async function poll<T>(
   fn: () => Promise<T>,
   ok: (v: T) => boolean,
@@ -63,10 +47,6 @@ async function poll<T>(
   throw new Error("timed out waiting for the devnet to reach the expected state");
 }
 
-/**
- * Wait until a submitted tx is on-chain (its outputs are queryable). The
- * indexer returns 404 for a not-yet-included tx, so tolerate errors and retry.
- */
 async function confirmed(
   provider: YaciProvider,
   txHash: string,
@@ -85,60 +65,90 @@ async function confirmed(
   throw new Error(`tx ${txHash} was not confirmed on the devnet in time`);
 }
 
-(canRun ? describe : describe.skip)("GiftCard round-trip on a Yaci devnet", () => {
-  it("mints + locks a gift card, then redeems it", async () => {
-    const provider = new YaciProvider(indexerUrl, adminUrl);
+function brewWallet(provider: YaciProvider): MeshWallet {
+  const brewed = MeshWallet.brew();
+  const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
+  return new MeshWallet({
+    networkId: 0,
+    fetcher: provider,
+    submitter: provider,
+    key: { type: "mnemonic", words },
+  });
+}
 
-    // A fresh throwaway wallet — no seed phrase needed, the devnet faucet funds
-    // it. (brew() returns the mnemonic words; tolerate string or string[].)
-    const brewed = MeshWallet.brew();
-    const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
-    const wallet = new MeshWallet({
-      networkId: 0,
-      fetcher: provider,
-      submitter: provider,
-      key: { type: "mnemonic", words },
-    });
-    await wallet.init();
-    const address = await wallet.getChangeAddress();
+(canRun ? describe : describe.skip)(
+  "Journal Escrow round-trip on a Yaci devnet",
+  () => {
+    it("creates an escrow and releases funds to beneficiary + feeSink", async () => {
+      const provider = new YaciProvider(indexerUrl, adminUrl);
 
-    // Fund from the faucet: a small UTxO usable as collateral + a large one to
-    // spend. NOTE: Yaci's topup amount is in ADA, not lovelace. Wait until both
-    // UTxOs are indexed before building a transaction.
-    await provider.addressTopup(address, "10"); // 10 ADA (collateral)
-    await provider.addressTopup(address, "10000"); // 10,000 ADA (funds)
-    await poll(
-      () => provider.fetchAddressUTxOs(address),
-      (utxos) => utxos.length >= 2,
-    );
+      const initiatorWallet = brewWallet(provider);
+      const beneficiaryWallet = brewWallet(provider);
+      const feeSinkWallet = brewWallet(provider);
+      await Promise.all([
+        initiatorWallet.init(),
+        beneficiaryWallet.init(),
+        feeSinkWallet.init(),
+      ]);
 
-    const network = await resolveNetwork(
-      {
-        network: "preview",
-        networkId: 0,
-        provider: { kind: "yaci", url: indexerUrl, adminUrl },
-        mnemonic: words,
-      },
-      provider,
-    );
-    const contract = new GiftCardContract({ provider, network, wallet });
+      const initAddr = await initiatorWallet.getChangeAddress();
+      const benAddr = await beneficiaryWallet.getChangeAddress();
+      const feeSinkAddress = await feeSinkWallet.getChangeAddress();
 
-    // Create: mint a unique token and lock 5 ADA at the redeem script address.
-    const create = await contract.createGiftCard("IntegrationGift", {
-      lovelace: 5_000_000n,
-    });
-    await create.sign();
-    await create.submit();
-    await confirmed(provider, create.txHash);
+      await provider.addressTopup(initAddr, "10");
+      await provider.addressTopup(initAddr, "10000");
+      await poll(
+        () => provider.fetchAddressUTxOs(initAddr),
+        (utxos) => utxos.length >= 2,
+      );
 
-    const giftUtxo = await contract.getGiftCardUtxo(create.txHash);
-    expect(giftUtxo, "the create tx should produce a gift-card UTxO").toBeDefined();
+      const network = await resolveNetwork(
+        {
+          network: "preview",
+          networkId: 0,
+          provider: { kind: "yaci", url: indexerUrl, adminUrl },
+          mnemonic: [],
+          feeSinkAddress,
+        },
+        provider,
+      );
 
-    // Redeem: burn the token and release the locked assets back to the wallet.
-    const redeem = await contract.redeemGiftCard(giftUtxo!);
-    await redeem.sign();
-    await redeem.submit();
-    await confirmed(provider, redeem.txHash);
-    expect(redeem.txHash).toMatch(/^[0-9a-f]{64}$/);
-  }, 180_000);
-});
+      const contract = new EscrowContract({
+        provider,
+        network,
+        wallet: initiatorWallet,
+        feeSinkAddress,
+      });
+
+      const initiator: Credential = {
+        kind: "key",
+        hash: deserializeAddress(initAddr).pubKeyHash,
+      };
+      const beneficiary: Credential = {
+        kind: "key",
+        hash: deserializeAddress(benAddr).pubKeyHash,
+      };
+
+      const create = await contract.createEscrow({
+        initiator,
+        beneficiary,
+        deadlineMs: BigInt(Date.now() + 3_600_000),
+        feeBps: 25n,
+        journalRef: "devnet-release-1",
+        value: { lovelace: 10_000_000n },
+      });
+      await create.sign({ partial: false });
+      await create.submit();
+      await confirmed(provider, create.txHash);
+
+      const escrowUtxo = await contract.getEscrowUtxo(create.txHash);
+      expect(escrowUtxo).toBeDefined();
+
+      const release = await contract.releaseEscrow(escrowUtxo!);
+      await release.sign({ partial: false });
+      await release.submit();
+      await confirmed(provider, release.txHash);
+      expect(release.txHash).toMatch(/^[0-9a-f]{64}$/);
+    }, 180_000);
+  },
+);

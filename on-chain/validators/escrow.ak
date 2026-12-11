@@ -5,7 +5,7 @@ use aiken/interval.{Interval, IntervalBound, IntervalBoundType}
 use aiken/collection/dict
 use aiken/collection/list
 use aiken/primitive/bytearray
-use cardano/address.{Address, Credential, from_verification_key}
+use cardano/address.{Address, Credential, from_script, from_verification_key}
 use cardano/assets.{Assets, AssetName, PolicyId, from_asset, from_lovelace}
 use cardano/transaction.{
   Input,
@@ -52,6 +52,7 @@ validator escrow(fee_sink: Address) {
     tx: Transaction,
   ) {
     let Transaction {
+      inputs,
       outputs,
       extra_signatories,
       withdrawals,
@@ -69,8 +70,28 @@ validator escrow(fee_sink: Address) {
       bytearray.length(terms.journal_ref) <= 32,
     }
 
-    // No minting/burning allowed in any terminal branch.
+    // VR-5: No minting/burning allowed in any terminal branch.
     expect assets.is_zero(mint)
+
+    // Resolve the escrow input being spent.
+    expect Some(own_input) =
+      list.find(inputs, fn(i: Input) { i.output_reference == own_ref })
+    let own_payment_cred = own_input.output.address.payment_credential
+    let escrow_value = own_input.output.value
+
+    // Prevent double satisfaction by allowing only one escrow script input per tx.
+    expect
+      list.count(
+        inputs,
+        fn(i: Input) { i.output.address.payment_credential == own_payment_cred },
+      ) == 1
+
+    // VR-4 (Termination): No output may re-lock funds at the escrow script.
+    expect
+      list.all(
+        outputs,
+        fn(o: Output) { o.address.payment_credential != own_payment_cred },
+      )
 
     when redeemer is {
       // -------- 1. RELEASE ----------------------------------------------------
@@ -80,15 +101,16 @@ validator escrow(fee_sink: Address) {
         // Fee = floor(value * feeBps / 10000), computed per asset over the value
         // this transaction actually consumes — so the payer's change output can
         // never skew the denominator.
-        let consumed = tx.inputs |> list.find(fn(i: Input) { i.output_reference == own_ref })
-        let escrow_value = when consumed is {
-          Some(input) -> input.output.value
-          None -> assets.zero
-        }
         let expected_fee = scale_by(escrow_value, terms.fee_bps)
-        let fee_ok = same_value(total_to(outputs, fee_sink), expected_fee)
-        // The beneficiary receives exactly what is left: net = value - fee.
         let beneficiary_addr = addr_of(terms.beneficiary)
+        // Prevent a single output from counting as both beneficiary and fee_sink
+        // when a non-zero fee is owed.
+        expect fee_sink != beneficiary_addr || assets.is_zero(expected_fee)
+        // The fee sink must receive at least the computed fee. When the fee is
+        // below the ledger's min-ADA floor the payer tops the output up, so we
+        // check coverage rather than exact equality.
+        let fee_ok = covers(total_to(outputs, fee_sink), expected_fee)
+        // The beneficiary receives exactly what is left: net = value - fee.
         let expected_net = assets.difference(escrow_value, expected_fee)
         let net_ok = same_value(total_to(outputs, beneficiary_addr), expected_net)
         auth_ok && fee_ok && net_ok
@@ -108,11 +130,6 @@ validator escrow(fee_sink: Address) {
         let initiator_addr = addr_of(terms.initiator)
         // Everything the escrow held must land back on the initiator; a change
         // output funding the transaction fee may sit alongside it.
-        let consumed = tx.inputs |> list.find(fn(i: Input) { i.output_reference == own_ref })
-        let escrow_value = when consumed is {
-          Some(input) -> input.output.value
-          None -> assets.zero
-        }
         let full_ok = same_value(
           total_to(outputs, initiator_addr),
           escrow_value,
@@ -126,11 +143,6 @@ validator escrow(fee_sink: Address) {
         let auth_init = is_authorized(terms.initiator, extra_signatories, withdrawals)
         let auth_ben = is_authorized(terms.beneficiary, extra_signatories, withdrawals)
         let initiator_addr = addr_of(terms.initiator)
-        let consumed = tx.inputs |> list.find(fn(i: Input) { i.output_reference == own_ref })
-        let escrow_value = when consumed is {
-          Some(input) -> input.output.value
-          None -> assets.zero
-        }
         let full_ok = same_value(
           total_to(outputs, initiator_addr),
           escrow_value,
@@ -186,15 +198,39 @@ fn same_value(left: Assets, right: Assets) -> Bool {
   )
 }
 
+/// True when `have` holds at least `need` for every asset in `need`.
+fn covers(have: Assets, need: Assets) -> Bool {
+  need
+  |> assets.policies()
+  |> list.all(fn(policy: PolicyId) -> Bool {
+    need
+    |> assets.tokens(policy)
+    |> dict.to_pairs()
+    |> list.all(fn(pair: Pair<AssetName, Int>) -> Bool {
+      let Pair(name, qty) = pair
+      assets.quantity_of(have, policy, name) >= qty
+    })
+  })
+}
+
 // --------------------------------- TESTS --------------------------------------
 
 const test_key_a = #"000000000000000000000000000000000000000000000001"
 const test_key_b = #"000000000000000000000000000000000000000000000002"
+const test_script_hash = #"11111111111111111111111111111111111111111111111111111111"
+const test_auth_script = #"22222222222222222222222222222222222222222222222222222222"
 const test_fee_sink_key = #"000000000000000000000000000000000000000000000009"
+const test_policy = #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 const dummy_out_ref =
   OutputReference {
     transaction_id: #"0000000000000000000000000000000000000000000000000000000000000000",
+    output_index: 0,
+  }
+
+const second_out_ref =
+  OutputReference {
+    transaction_id: #"0000000000000000000000000000000000000000000000000000000000000001",
     output_index: 0,
   }
 
@@ -212,6 +248,10 @@ fn mock_fee_sink() -> Address {
   from_verification_key(test_fee_sink_key)
 }
 
+fn mock_script_address() -> Address {
+  from_script(test_script_hash)
+}
+
 fn mock_terms_no_refund() -> Terms {
   let t = mock_terms()
   Terms { ..t, deadline_ms: 0 }
@@ -220,12 +260,12 @@ fn mock_terms_no_refund() -> Terms {
 // The escrow UTxO the mocked transaction consumes. Plutus v3 resolves inputs,
 // so every branch can read the exact value being released (10 ADA, matching
 // the amounts used across these tests).
-fn mock_escrowown_ref() -> Input {
+fn mock_escrow_input(out_ref: OutputReference, value: Assets) -> Input {
   Input {
-    output_reference: dummy_out_ref,
+    output_reference: out_ref,
     output: Output {
-      address: mock_fee_sink(),
-      value: from_lovelace(10_000_000),
+      address: mock_script_address(),
+      value,
       datum: NoDatum,
       reference_script: None,
     },
@@ -240,7 +280,7 @@ fn build_tx(
 ) -> Transaction {
   Transaction {
     ..placeholder,
-    inputs: [mock_escrowown_ref()],
+    inputs: [mock_escrow_input(dummy_out_ref, from_lovelace(10_000_000))],
     outputs,
     validity_range,
     extra_signatories: signers,
@@ -402,4 +442,175 @@ test fail_mint_not_allowed() fail {
     mint: from_asset(#"00000000000000000000000000000000000000000000000000000000", #"42", 1),
   }
   escrow.spend(mock_fee_sink(), Some(mock_terms()), Cancel, dummy_out_ref, tx)
+}
+
+test success_release_script_initiator_withdraw_zero() {
+  let total = 10_000_000
+  let fee = (total * 25) / 10000
+  let net = total - fee
+  let script_cred = Credential.Script(test_auth_script)
+  let terms = Terms { ..mock_terms(), initiator: script_cred }
+  let outputs = [
+    Output {
+      address: addr_of(Credential.VerificationKey(test_key_b)),
+      value: from_lovelace(net),
+      datum: NoDatum,
+      reference_script: None,
+    },
+    Output {
+      address: mock_fee_sink(),
+      value: from_lovelace(1_000_000), // topped up for min-ADA
+      datum: NoDatum,
+      reference_script: None,
+    },
+  ]
+  let tx = Transaction {
+    ..build_tx(outputs, [], interval.after(0)),
+    withdrawals: [Pair(script_cred, 0)],
+  }
+  escrow.spend(mock_fee_sink(), Some(terms), Release, dummy_out_ref, tx)
+}
+
+test success_release_native_asset() {
+  let ada = 5_000_000
+  let tok = 1_000
+  let fee_ada = (ada * 100) / 10000 // 50_000 (1%)
+  let fee_tok = (tok * 100) / 10000 // 10
+  let escrow_val =
+    assets.merge(from_lovelace(ada), from_asset(test_policy, #"544f4b", tok))
+  let net_val =
+    assets.merge(
+      from_lovelace(ada - fee_ada),
+      from_asset(test_policy, #"544f4b", tok - fee_tok),
+    )
+  let fee_val =
+    assets.merge(
+      from_lovelace(1_500_000), // min-ADA top-up covers 50_000
+      from_asset(test_policy, #"544f4b", fee_tok),
+    )
+  let outputs = [
+    Output {
+      address: addr_of(Credential.VerificationKey(test_key_b)),
+      value: net_val,
+      datum: NoDatum,
+      reference_script: None,
+    },
+    Output {
+      address: mock_fee_sink(),
+      value: fee_val,
+      datum: NoDatum,
+      reference_script: None,
+    },
+  ]
+  let terms = Terms { ..mock_terms(), fee_bps: 100 }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [mock_escrow_input(dummy_out_ref, escrow_val)],
+    outputs,
+    extra_signatories: [test_key_a],
+  }
+  escrow.spend(mock_fee_sink(), Some(terms), Release, dummy_out_ref, tx)
+}
+
+test fail_double_satisfaction_two_escrow_inputs() fail {
+  let outputs = [
+    Output {
+      address: addr_of(Credential.VerificationKey(test_key_a)),
+      value: from_lovelace(10_000_000),
+      datum: NoDatum,
+      reference_script: None,
+    },
+  ]
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [
+      mock_escrow_input(dummy_out_ref, from_lovelace(10_000_000)),
+      mock_escrow_input(second_out_ref, from_lovelace(10_000_000)),
+    ],
+    outputs,
+    validity_range: interval.after(1700000000000),
+  }
+  escrow.spend(mock_fee_sink(), Some(mock_terms()), Refund, dummy_out_ref, tx)
+}
+
+test fail_relock_output_at_script() fail {
+  let outputs = [
+    Output {
+      address: addr_of(Credential.VerificationKey(test_key_a)),
+      value: from_lovelace(10_000_000),
+      datum: NoDatum,
+      reference_script: None,
+    },
+    Output {
+      address: mock_script_address(),
+      value: from_lovelace(2_000_000),
+      datum: NoDatum,
+      reference_script: None,
+    },
+  ]
+  let tx = build_tx(outputs, [test_key_a, test_key_b], interval.after(0))
+  escrow.spend(mock_fee_sink(), Some(mock_terms()), Cancel, dummy_out_ref, tx)
+}
+
+test fail_refund_wrong_recipient() fail {
+  let outputs = [
+    Output {
+      address: addr_of(Credential.VerificationKey(test_key_b)),
+      value: from_lovelace(10_000_000),
+      datum: NoDatum,
+      reference_script: None,
+    },
+  ]
+  let tx = build_tx(outputs, [], interval.after(1700000000000))
+  escrow.spend(mock_fee_sink(), Some(mock_terms()), Refund, dummy_out_ref, tx)
+}
+
+test fail_cancel_wrong_recipient() fail {
+  let outputs = [
+    Output {
+      address: addr_of(Credential.VerificationKey(test_key_b)),
+      value: from_lovelace(10_000_000),
+      datum: NoDatum,
+      reference_script: None,
+    },
+  ]
+  let tx = build_tx(outputs, [test_key_a, test_key_b], interval.after(0))
+  escrow.spend(mock_fee_sink(), Some(mock_terms()), Cancel, dummy_out_ref, tx)
+}
+
+test fail_datum_negative_fee_bps() fail {
+  let bad_terms = Terms { ..mock_terms(), fee_bps: -1 }
+  let tx = build_tx([], [test_key_a], interval.after(0))
+  escrow.spend(mock_fee_sink(), Some(bad_terms), Release, dummy_out_ref, tx)
+}
+
+test fail_datum_negative_deadline() fail {
+  let bad_terms = Terms { ..mock_terms(), deadline_ms: -1 }
+  let tx = build_tx([], [test_key_a], interval.after(0))
+  escrow.spend(mock_fee_sink(), Some(bad_terms), Release, dummy_out_ref, tx)
+}
+
+test fail_datum_journal_ref_too_long() fail {
+  let too_long =
+    #"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20" // 33 bytes
+  let bad_terms = Terms { ..mock_terms(), journal_ref: too_long }
+  let tx = build_tx([], [test_key_a], interval.after(0))
+  escrow.spend(mock_fee_sink(), Some(bad_terms), Release, dummy_out_ref, tx)
+}
+
+test fail_release_fee_sink_same_as_beneficiary() fail {
+  let total = 10_000_000
+  let fee = (total * 25) / 10000
+  let net = total - fee
+  let ben_addr = addr_of(Credential.VerificationKey(test_key_b))
+  let outputs = [
+    Output {
+      address: ben_addr,
+      value: from_lovelace(net),
+      datum: NoDatum,
+      reference_script: None,
+    },
+  ]
+  let tx = build_tx(outputs, [test_key_a], interval.after(0))
+  escrow.spend(ben_addr, Some(mock_terms()), Release, dummy_out_ref, tx)
 }

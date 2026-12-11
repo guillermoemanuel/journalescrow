@@ -68,15 +68,25 @@
 - **Config**: `.env.local`
   - **Fixed**: `FEE_SINK_ADDRESS` set to distinct address (not wallet change address)
 
-### 2026-12-10 — Preprod Deployment
-- **Script address**: `addr_test1wrl8up2ydwqwta49cmvyv5mqt6mz7tpdznwxvpk4qczsgkqkvamfw`
-- **First escrow**: tx `3ff1df2dcfe8394cd6f8fa088816e64005643b6b3105c2f6e94f8625b1647e28`
-- **Tests**: On-chain 10/10, off-chain 2/2 (integration skipped, no devnet)
-  - `mint == []` enforced (no mint/burn in terminal branches)
-  - Domain checks: `feeBps ∈ [0,10000]`, `deadlineMs ≥ 0`, `journalRef ≤ 32 bytes`
-  - Uses `contracts_library/authorization.is_authorized` + `aiken/interval`
-- **Tests**: 10/10 green (3 Release, 3 Refund, 2 Cancel, 2 domain)
-- **Blueprint**: `just build-on-chain` → `escrow.escrow.spend` + `escrow.escrow.else` in `blueprint/plutus.json`
+### 2026-12-11 — Preprod Fixes, Security Hardening & Verification
+- **On-chain (`on-chain/validators/escrow.ak`)**:
+  - Added single-escrow-input check (`list.count(inputs, ... own_payment_cred) == 1`) to prevent double-satisfaction attacks.
+  - Added **VR-4 (Termination)** (`list.all(outputs, ... != own_payment_cred)`) to block script re-locking.
+  - Prevented `fee_sink == beneficiary_addr` overlap when `expected_fee` is non-zero.
+  - Expanded `aiken check` suite to **20/20** unit tests (covering withdraw-0 `Script` auth, native assets, double satisfaction, VR-4, domain bounds).
+- **Off-chain (`off-chain/src/contract.ts`, `node.ts`, `cli.ts`)**:
+  - Fixed double-wrapped `Some(Terms)` datum in `createEscrow` and `readTerms` (Plutus V3 already wraps inline datum in `Option<Data>` via `ScriptInfo`).
+  - Wired `@contracts-library/meshjs` `authorizationParts` in `releaseEscrow` and `cancelEscrow` so `extra_signatories` / `withdrawals` are populated.
+  - Rounded `validFrom` up to slot boundary (`slotAt(deadlineMs, "up")`) in `refundEscrow`.
+  - Validated `FEE_SINK_ADDRESS` in `loadEnv()` and `EscrowContract`, added `createEscrow` pre-validation, removed `any` casts, added `BENEFICIARY_MNEMONIC` co-sign support in `cli.ts`, updated `contract.integration.test.ts` to `EscrowContract`, and removed scratch scripts.
+- **Preprod Deployment Verified**:
+  - **Script address**: `addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd`
+  - **Parameterized script hash**: `91e334dc0fd8c5f347b61b44709c34a0e32eb0f1b0fa14877d28ea59`
+  - **Create (Release)**: `1fabf9090c5d6c1f980f340edddbaa06cad18f9c7e1ca8771ccd9c3f6c0e4d4c` (block `5516587`)
+  - **Release**: `5a65397b938bc6b94d6fcae64f621189eb9b90eeb691fce96286cedf7004ed20` (block `5516593`)
+  - **Create (Refund)**: `36e36cea34e3c75770d91de6a2ec25721ac6f81eb7379ddc87434fa7d027afd7` (block `5516595`)
+  - **Refund**: `1ca16bbcc36e4e97efed6ac74db46a597788e9bd39ede819f52577f7dde6646c` (block `5516607`)
+  - **Tests**: On-chain **20/20**, Off-chain **5/5** (local Plutus V3 evaluation included; devnet integration skipped on Windows)
 
 ### 2026-12-10 — Off-Chain Implementation
 - **Package**: `@contracts-library/meshjs@0.2.0` + `@meshsdk/core@2.0.1`
@@ -104,11 +114,11 @@
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| **On-chain validator** | ✅ Done | `escrow.ak` + 10 tests |
-| **Off-chain bindings** | ✅ Done | T1–T4 + helpers |
+| **On-chain validator** | ✅ Done | `escrow.ak` + 20 unit tests (hardened VR-4 + anti double-satisfaction) |
+| **Off-chain bindings** | ✅ Done | T1–T4 + CL `authorizationParts` + 5 unit tests (incl. Plutus V3 eval) |
 | **Blueprint** | ✅ Synced | `blueprint/plutus.json` has 2 validators |
-| **Tests** | ✅ Green | `just test` passes |
-| **Preprod deploy** | ⬜ Pending | Need `aiken build` → submit tx → extract addresses |
+| **Tests** | ✅ Green | 20 on-chain + 5 off-chain |
+| **Preprod deploy** | ✅ Verified | `addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd` (Create/Release/Refund confirmed) |
 | **Frontend** | ⬜ Not started | React + Vite + Tailwind + shadcn/ui |
 | **BFF (Fastify)** | ⬜ Not started | WS + REST for journal |
 | **`just frontend`** | ⬜ Not started | Single-command dev |

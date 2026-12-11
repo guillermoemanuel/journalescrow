@@ -27,6 +27,7 @@ export type EscrowEnv = {
   networkId: 0 | 1;
   provider: ProviderConfig;
   mnemonic: string[];
+  feeSinkAddress: string;
 };
 
 export type EnvResult =
@@ -68,7 +69,10 @@ export function loadEnv(
     }
   }
 
+  const feeSinkAddress = (process.env.FEE_SINK_ADDRESS ?? "").trim();
+
   if (!mnemonicRaw.trim()) missing.push("MNEMONIC");
+  if (!feeSinkAddress) missing.push("FEE_SINK_ADDRESS");
   if (missing.length > 0) return { ok: false, missing };
 
   return {
@@ -78,6 +82,7 @@ export function loadEnv(
       networkId: NETWORK_IDS[network],
       provider,
       mnemonic: mnemonicRaw.trim().split(/\s+/),
+      feeSinkAddress,
     },
   };
 }
@@ -140,7 +145,7 @@ export async function createEscrowContractFromEnv(options: {
     provider,
     network: await resolveNetwork(env, provider),
     wallet,
-    feeSinkAddress: process.env.FEE_SINK_ADDRESS ?? "",
+    feeSinkAddress: env.feeSinkAddress,
   });
 
   return { contract, wallet, provider };

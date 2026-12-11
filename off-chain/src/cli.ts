@@ -1,6 +1,10 @@
-import { deserializeAddress } from "@meshsdk/core";
-import { getBundledValidators, hasBundledBlueprint, EscrowContract, Credential } from "./contract.js";
-import { createEscrowContractFromEnv, loadEnv, topupOnDevnet } from "./node.js";
+import { deserializeAddress, MeshWallet } from "@meshsdk/core";
+import {
+  type Credential,
+  getBundledValidators,
+  hasBundledBlueprint,
+} from "./contract.js";
+import { createEscrowContractFromEnv, loadEnv } from "./node.js";
 
 function printStatus(): void {
   if (!hasBundledBlueprint()) {
@@ -20,7 +24,9 @@ function printStatus(): void {
   if (env.ok) {
     console.log("Environment ready.");
     console.log("Run a transaction:");
-    console.log("  npx tsx src/cli.ts create <tokenName> <lovelace>");
+    console.log(
+      "  npx tsx src/cli.ts create <journalRef> <lovelace> <beneficiary> <deadline>",
+    );
     console.log("  npx tsx src/cli.ts release <createTxHash>");
     console.log("  npx tsx src/cli.ts refund <createTxHash>");
     console.log("  npx tsx src/cli.ts cancel <createTxHash>");
@@ -47,7 +53,12 @@ function requireEnv() {
   return env.env;
 }
 
-async function create(tokenName: string, lovelace: string, beneficiary: string, deadline: string): Promise<void> {
+async function create(
+  journalRef: string,
+  lovelace: string,
+  beneficiary: string,
+  deadline: string,
+): Promise<void> {
   const env = requireEnv();
   const { contract, wallet } = await createEscrowContractFromEnv({ env });
 
@@ -55,23 +66,30 @@ async function create(tokenName: string, lovelace: string, beneficiary: string, 
   const changeAddr = await wallet.getChangeAddress();
   const { pubKeyHash } = deserializeAddress(changeAddr);
   const initiator: Credential = { kind: "key", hash: pubKeyHash };
-  
+
   // Parse beneficiary (bech32 address or 56-char hex key hash)
   let benCredential: Credential;
   if (beneficiary.startsWith("addr_test1") || beneficiary.startsWith("addr1")) {
-    const { pubKeyHash: benHash } = deserializeAddress(beneficiary);
-    benCredential = { kind: "key", hash: benHash };
+    const { pubKeyHash: benHash, scriptHash } = deserializeAddress(beneficiary);
+    benCredential = scriptHash
+      ? { kind: "script", hash: scriptHash }
+      : { kind: "key", hash: benHash };
   } else if (/^[0-9a-f]{56}$/i.test(beneficiary)) {
     benCredential = { kind: "key", hash: beneficiary };
   } else {
-    throw new Error("Invalid beneficiary: must be bech32 address or 56-char hex key hash");
+    throw new Error(
+      "Invalid beneficiary: must be bech32 address or 56-char hex key hash",
+    );
   }
 
   // Parse deadline: absolute ms timestamp or relative "+<seconds>"
   let deadlineMs: bigint;
   if (deadline.startsWith("+")) {
-    const seconds = parseInt(deadline.slice(1), 10);
-    deadlineMs = BigInt(Date.now() + seconds * 1000);
+    const seconds = Number(deadline.slice(1));
+    if (!Number.isFinite(seconds) || seconds < 0) {
+      throw new Error(`Invalid relative deadline: ${deadline}`);
+    }
+    deadlineMs = BigInt(Date.now() + Math.round(seconds * 1000));
   } else {
     deadlineMs = BigInt(deadline);
   }
@@ -81,10 +99,10 @@ async function create(tokenName: string, lovelace: string, beneficiary: string, 
     beneficiary: benCredential,
     deadlineMs,
     feeBps: 25n,
-    journalRef: tokenName,
+    journalRef,
     value: { lovelace: BigInt(lovelace) },
   });
-  await built.sign();
+  await built.sign({ partial: false });
   await built.submit();
   console.log(`Escrow created. tx: ${built.txHash}`);
 }
@@ -94,8 +112,8 @@ async function release(createTxHash: string): Promise<void> {
   const { contract } = await createEscrowContractFromEnv({ env });
   const escrowUtxo = await contract.getEscrowUtxo(createTxHash);
   if (!escrowUtxo) throw new Error(`No escrow UTxO found in tx ${createTxHash}`);
-  const built = await contract.releaseEscrow(escrowUtxo as any);
-  await built.sign();
+  const built = await contract.releaseEscrow(escrowUtxo);
+  await built.sign({ partial: false });
   await built.submit();
   console.log(`Escrow released. tx: ${built.txHash}`);
 }
@@ -105,19 +123,37 @@ async function refund(createTxHash: string): Promise<void> {
   const { contract } = await createEscrowContractFromEnv({ env });
   const escrowUtxo = await contract.getEscrowUtxo(createTxHash);
   if (!escrowUtxo) throw new Error(`No escrow UTxO found in tx ${createTxHash}`);
-  const built = await contract.refundEscrow(escrowUtxo as any);
-  await built.sign();
+  const built = await contract.refundEscrow(escrowUtxo);
+  await built.sign({ partial: false });
   await built.submit();
   console.log(`Escrow refunded. tx: ${built.txHash}`);
 }
 
 async function cancel(createTxHash: string): Promise<void> {
   const env = requireEnv();
-  const { contract } = await createEscrowContractFromEnv({ env });
+  const { contract, wallet, provider } = await createEscrowContractFromEnv({
+    env,
+  });
   const escrowUtxo = await contract.getEscrowUtxo(createTxHash);
   if (!escrowUtxo) throw new Error(`No escrow UTxO found in tx ${createTxHash}`);
-  const built = await contract.cancelEscrow(escrowUtxo as any);
-  await built.sign();
+  const built = await contract.cancelEscrow(escrowUtxo);
+
+  const benMnemonicRaw = (process.env.BENEFICIARY_MNEMONIC ?? "").trim();
+  if (!benMnemonicRaw) {
+    throw new Error(
+      "Cancel requires both initiator and beneficiary signatures. " +
+        "Set BENEFICIARY_MNEMONIC in .env.local to co-sign via CLI.",
+    );
+  }
+  const benWallet = new MeshWallet({
+    networkId: env.networkId,
+    fetcher: provider,
+    submitter: provider,
+    key: { type: "mnemonic", words: benMnemonicRaw.split(/\s+/) },
+  });
+  await benWallet.init();
+
+  await built.sign({ signers: [wallet, benWallet], partial: false });
   await built.submit();
   console.log(`Escrow cancelled. tx: ${built.txHash}`);
 }
@@ -131,7 +167,11 @@ async function main(): Promise<void> {
       printStatus();
       break;
     case "create":
-      if (args.length < 4) throw new Error("usage: create <tokenName> <lovelace> <beneficiary> <deadline>");
+      if (args.length < 4) {
+        throw new Error(
+          "usage: create <journalRef> <lovelace> <beneficiary> <deadline>",
+        );
+      }
       await create(args[0]!, args[1]!, args[2]!, args[3]!);
       break;
     case "release":
@@ -147,7 +187,9 @@ async function main(): Promise<void> {
       await cancel(args[0]!);
       break;
     default:
-      throw new Error(`Unknown command "${command}". Use: status | create | release | refund | cancel`);
+      throw new Error(
+        `Unknown command "${command}". Use: status | create | release | refund | cancel`,
+      );
   }
 }
 

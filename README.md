@@ -54,24 +54,29 @@ npx tsx src/cli.ts cancel <createTxHash>
 
 ## Preprod Deployment
 
-- **Script address**: `addr_test1wrl8up2ydwqwta49cmvyv5mqt6mz7tpdznwxvpk4qczsgkqkvamfw`
-- **Validator hash**: `112e0bd726cc49ae95cc3379b59e5e38166f5d5c6c262ccebf4810f0`
+- **Script address**: `addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd`
+- **Parameterized script hash**: `91e334dc0fd8c5f347b61b44709c34a0e32eb0f1b0fa14877d28ea59`
+- **Blueprint validator hash (unparameterized)**: `68baa860d19e5e36e085c02c6e5c2d656431c45c5331e497754a1970`
 - **Network**: Preprod (network ID 0)
 
-### Example Transactions
+### Verified Transactions (Preprod)
 
 | Action | Tx Hash | Block |
 |--------|---------|-------|
-| Create | `3ff1df2dcfe8394cd6f8fa088816e64005643b6b3105c2f6e94f8625b1647e28` | TBD |
+| Create (for Release) | `1fabf9090c5d6c1f980f340edddbaa06cad18f9c7e1ca8771ccd9c3f6c0e4d4c` | `5516587` |
+| Release | `5a65397b938bc6b94d6fcae64f621189eb9b90eeb691fce96286cedf7004ed20` | `5516593` |
+| Create (for Refund) | `36e36cea34e3c75770d91de6a2ec25721ac6f81eb7379ddc87434fa7d027afd7` | `5516595` |
+| Refund | `1ca16bbcc36e4e97efed6ac74db46a597788e9bd39ede819f52577f7dde6646c` | `5516607` |
 
 ## Configuration
 
-Copy `.env.example` to `.env.local` and fill in:
+Copy `off-chain/.env.example` to `off-chain/.env.local` and fill in:
 
 ```bash
-DEMETER_API_KEY=<your-demeter-key>
+DEMETER_API_KEY=<your-demeter-key>       # or BLOCKFROST_API_KEY
 MNEMONIC=<your-mnemonic>
-FEE_SINK_ADDRESS=<treasury-address>  # Must be DIFFERENT from wallet change address
+FEE_SINK_ADDRESS=<treasury-address>      # Must be DIFFERENT from wallet change address
+# BENEFICIARY_MNEMONIC=<second-mnemonic> # Optional, for CLI cancel co-signing
 ```
 
 ## On-chain: Aiken
