@@ -81,11 +81,13 @@
   - Validated `FEE_SINK_ADDRESS` in `loadEnv()` and `EscrowContract`, added `createEscrow` pre-validation, removed `any` casts, added `BENEFICIARY_MNEMONIC` co-sign support in `cli.ts`, updated `contract.integration.test.ts` to `EscrowContract`, and removed scratch scripts.
 - **Preprod Deployment Verified**:
   - **Script address**: `addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd`
-  - **Parameterized script hash**: `91e334dc0fd8c5f347b61b44709c34a0e32eb0f1b0fa14877d28ea59`
+  - **Parameterized script hash**: `b94d1478b282f2fa8744de611f77e894dee93118cc31711342059de8`
   - **Create (Release)**: `1fabf9090c5d6c1f980f340edddbaa06cad18f9c7e1ca8771ccd9c3f6c0e4d4c` (block `5516587`)
   - **Release**: `5a65397b938bc6b94d6fcae64f621189eb9b90eeb691fce96286cedf7004ed20` (block `5516593`)
   - **Create (Refund)**: `36e36cea34e3c75770d91de6a2ec25721ac6f81eb7379ddc87434fa7d027afd7` (block `5516595`)
   - **Refund**: `1ca16bbcc36e4e97efed6ac74db46a597788e9bd39ede819f52577f7dde6646c` (block `5516607`)
+  - **Create (Cancel)**: `3687a6bc091afc5bc2f3ed81787beb5a9e78558d5fe3400948e75163cafc3e75` (block `5516624`)
+  - **Cancel**: `b974d87f8f634a9e714aebc0158912ca383cba190b2e660c110767b30e4b5805` (block `5516660`)
   - **Tests**: On-chain **20/20**, Off-chain **5/5** (local Plutus V3 evaluation included; devnet integration skipped on Windows)
 
 ### 2026-12-10 — Off-Chain Implementation
@@ -118,12 +120,12 @@
 | **Off-chain bindings** | ✅ Done | T1–T4 + CL `authorizationParts` + 5 unit tests (incl. Plutus V3 eval) |
 | **Blueprint** | ✅ Synced | `blueprint/plutus.json` has 2 validators |
 | **Tests** | ✅ Green | 20 on-chain + 5 off-chain |
-| **Preprod deploy** | ✅ Verified | `addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd` (Create/Release/Refund confirmed) |
+| **Preprod deploy** | ✅ Verified | `addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd` (Create/Release/Refund/Cancel all verified) |
 | **Frontend** | ⬜ Not started | React + Vite + Tailwind + shadcn/ui |
 | **BFF (Fastify)** | ⬜ Not started | WS + REST for journal |
 | **`just frontend`** | ⬜ Not started | Single-command dev |
 | **Pitch PDF** | ⬜ Not started | Business model + profitability |
-| **README** | ⚠️ Partial | Needs addresses, commands, `.env.example` |
+| **README** | ✅ Updated | Addresses, verified txs, commands, `.env.example` |
 
 ---
 
@@ -226,5 +228,5 @@ PROVIDER_KEY="blockfrost|koios key"
 
 ---
 
-*Last updated: 2026-12-10 (commit `d591013`)*
-*Next review: after Preprod deploy*
+*Last updated: 2026-12-11 (commit `1abf5d3` + docs fix)*
+*Next review: after frontend/BFF delivery*

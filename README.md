@@ -55,11 +55,14 @@ npx tsx src/cli.ts cancel <createTxHash>
 ## Preprod Deployment
 
 - **Script address**: `addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd`
-- **Parameterized script hash**: `91e334dc0fd8c5f347b61b44709c34a0e32eb0f1b0fa14877d28ea59`
+- **Parameterized script hash**: `b94d1478b282f2fa8744de611f77e894dee93118cc31711342059de8`
 - **Blueprint validator hash (unparameterized)**: `68baa860d19e5e36e085c02c6e5c2d656431c45c5331e497754a1970`
 - **Network**: Preprod (network ID 0)
+- **Fee sink**: `addr_test1qzttdu6d96klw8xvme7ctwuv0jg7xns0vm35ksv4l722aupyayzk39uascqj78hynwh3ax5w8ch5n9062k0vpnj3dlpsjt6afz`
 
 ### Verified Transactions (Preprod)
+
+Full lifecycle verified: **Create → Release**, **Create → Refund**, **Create → Cancel**.
 
 | Action | Tx Hash | Block |
 |--------|---------|-------|
@@ -67,6 +70,8 @@ npx tsx src/cli.ts cancel <createTxHash>
 | Release | `5a65397b938bc6b94d6fcae64f621189eb9b90eeb691fce96286cedf7004ed20` | `5516593` |
 | Create (for Refund) | `36e36cea34e3c75770d91de6a2ec25721ac6f81eb7379ddc87434fa7d027afd7` | `5516595` |
 | Refund | `1ca16bbcc36e4e97efed6ac74db46a597788e9bd39ede819f52577f7dde6646c` | `5516607` |
+| Create (for Cancel) | `3687a6bc091afc5bc2f3ed81787beb5a9e78558d5fe3400948e75163cafc3e75` | `5516624` |
+| Cancel | `b974d87f8f634a9e714aebc0158912ca383cba190b2e660c110767b30e4b5805` | `5516660` |
 
 ## Configuration
 
