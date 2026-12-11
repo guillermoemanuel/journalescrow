@@ -22,7 +22,6 @@ import {
   validity,
 } from "@meshsdk/core";
 import {
-  ADA,
   addressToData,
   authorizationParts,
   type Credential,
@@ -453,4 +452,4 @@ function toValue(amount: Asset[]): { lovelace: bigint } & Record<string, bigint>
   return value;
 }
 
-export { ADA } from "@contracts-library/meshjs";
+import { ADA } from "@contracts-library/meshjs";

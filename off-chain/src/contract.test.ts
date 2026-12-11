@@ -63,12 +63,6 @@ function createMockChain(): IFetcher & ISubmitter & { utxos: UTxO[] } {
     async fetchCollectionAssets() {
       throw new Error("not implemented");
     },
-    async fetchHandle() {
-      return undefined;
-    },
-    async fetchHandleAddress() {
-      return "";
-    },
     async fetchProtocolParameters() {
       return DEFAULT_PROTOCOL_PARAMETERS;
     },

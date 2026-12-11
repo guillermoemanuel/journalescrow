@@ -7,6 +7,24 @@ blueprint/plutus.json
 on-chain/plutus.json
 # Generated code (e.g. blueprint bundled into the off-chain library)
 *.generated.ts
+*.generated.js
+*.generated.d.ts
+*.generated.js.map
+*.generated.d.ts.map
+
+# TypeScript build artifacts (compiled output)
+*.d.ts
+*.d.ts.map
+*.js.map
+*.tsbuildinfo
+!*.config.js
+!*.config.ts
+!vite.config.ts
+!tsconfig.json
+off-chain/src/*.js
+off-chain/src/*.d.ts
+off-chain/src/*.js.map
+off-chain/src/*.d.ts.map
 
 # Dependencies
 node_modules/
