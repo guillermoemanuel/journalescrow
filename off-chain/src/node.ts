@@ -53,9 +53,19 @@ export function loadEnv(
     const adminUrl = (process.env.YACI_ADMIN_URL ?? "").trim();
     provider = { kind: "yaci", url: indexerUrl, adminUrl: adminUrl || undefined };
   } else {
-    const apiKey = (process.env.DEMETER_API_KEY ?? "").trim();
-    if (!apiKey) missing.push("DEMETER_API_KEY (or start a local devnet: INDEXER_URL)");
-    provider = { kind: "blockfrost", url: demeterUrl(network in NETWORK_IDS ? network : "preview", apiKey) };
+    // Support both Demeter and direct Blockfrost
+    const demeterKey = (process.env.DEMETER_API_KEY ?? "").trim();
+    const blockfrostKey = (process.env.BLOCKFROST_API_KEY ?? "").trim();
+    if (!demeterKey && !blockfrostKey) {
+      missing.push("DEMETER_API_KEY or BLOCKFROST_API_KEY (or start a local devnet: INDEXER_URL)");
+    }
+    let apiKey = demeterKey || blockfrostKey;
+    if (demeterKey) {
+      provider = { kind: "blockfrost", url: demeterUrl(network in NETWORK_IDS ? network : "preview", apiKey) };
+    } else {
+      // Direct Blockfrost endpoint
+      provider = { kind: "blockfrost", url: `https://cardano-${network}.blockfrost.io/api/v0` };
+    }
   }
 
   if (!mnemonicRaw.trim()) missing.push("MNEMONIC");

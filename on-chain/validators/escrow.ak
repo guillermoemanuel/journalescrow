@@ -2,11 +2,19 @@
 //// Composes ContractsLibrary authorization + Plutus-v3 interval time-lock.
 
 use aiken/interval.{Interval, IntervalBound, IntervalBoundType}
+use aiken/collection/dict
 use aiken/collection/list
 use aiken/primitive/bytearray
 use cardano/address.{Address, Credential, from_verification_key}
-use cardano/assets.{from_asset, from_lovelace, lovelace_of}
-use cardano/transaction.{NoDatum, Output, OutputReference, Transaction, placeholder}
+use cardano/assets.{Assets, AssetName, PolicyId, from_asset, from_lovelace}
+use cardano/transaction.{
+  Input,
+  NoDatum,
+  Output,
+  OutputReference,
+  Transaction,
+  placeholder,
+}
 use contracts_library/authorization.{is_authorized}
 
 // --------------------------------- TYPES --------------------------------------
@@ -40,7 +48,7 @@ validator escrow(fee_sink: Address) {
   spend(
     datum_opt: Option<Terms>,
     redeemer: Action,
-    _input: OutputReference,
+    own_ref: OutputReference,
     tx: Transaction,
   ) {
     let Transaction {
@@ -69,23 +77,21 @@ validator escrow(fee_sink: Address) {
       Release -> {
         // Authorization via ContractsLibrary (key or script credential).
         let auth_ok = is_authorized(terms.initiator, extra_signatories, withdrawals)
-        // Fee calculation: sum of lovelace sent to fee_sink
-        let fee_outputs = outputs |> list.filter(fn(o) { o.address == fee_sink })
-        let fee = fee_outputs
-          |> list.map(fn(o) { o.value |> lovelace_of })
-          |> list.reduce(0, fn(acc, x) { acc + x })
-        let total_lovelace = outputs
-          |> list.map(fn(o) { o.value |> lovelace_of })
-          |> list.reduce(0, fn(acc, x) { acc + x })
-        let expected_fee = (total_lovelace * terms.fee_bps) / 10000
-        let fee_ok = fee == expected_fee
-        // Beneficiary receives net value
+        // Fee = floor(value * feeBps / 10000), computed per asset over the value
+        // this transaction actually consumes — so the payer's change output can
+        // never skew the denominator.
+        let consumed = tx.inputs |> list.find(fn(i: Input) { i.output_reference == own_ref })
+        let escrow_value = when consumed is {
+          Some(input) -> input.output.value
+          None -> assets.zero
+        }
+        let expected_fee = scale_by(escrow_value, terms.fee_bps)
+        let fee_ok = same_value(total_to(outputs, fee_sink), expected_fee)
+        // The beneficiary receives exactly what is left: net = value - fee.
         let beneficiary_addr = addr_of(terms.beneficiary)
-        let beneficiary_ok = outputs
-          |> list.any(fn(o) {
-            o.address == beneficiary_addr && (o.value |> lovelace_of) > 0
-          })
-        auth_ok && fee_ok && beneficiary_ok
+        let expected_net = assets.difference(escrow_value, expected_fee)
+        let net_ok = same_value(total_to(outputs, beneficiary_addr), expected_net)
+        auth_ok && fee_ok && net_ok
       }
 
       // -------- 2. REFUND -----------------------------------------------------
@@ -99,13 +105,19 @@ validator escrow(fee_sink: Address) {
           } -> lower >= terms.deadline_ms
           _ -> False
         }
-        let single_output = list.length(outputs) == 1
         let initiator_addr = addr_of(terms.initiator)
-        let to_initiator = when outputs |> list.head is {
-          Some(o) -> o.address == initiator_addr
-          None -> False
+        // Everything the escrow held must land back on the initiator; a change
+        // output funding the transaction fee may sit alongside it.
+        let consumed = tx.inputs |> list.find(fn(i: Input) { i.output_reference == own_ref })
+        let escrow_value = when consumed is {
+          Some(input) -> input.output.value
+          None -> assets.zero
         }
-        deadline_ok && time_ok && single_output && to_initiator
+        let full_ok = same_value(
+          total_to(outputs, initiator_addr),
+          escrow_value,
+        )
+        deadline_ok && time_ok && full_ok
       }
 
       // -------- 3. CANCEL -----------------------------------------------------
@@ -113,13 +125,17 @@ validator escrow(fee_sink: Address) {
       Cancel -> {
         let auth_init = is_authorized(terms.initiator, extra_signatories, withdrawals)
         let auth_ben = is_authorized(terms.beneficiary, extra_signatories, withdrawals)
-        let single_output = list.length(outputs) == 1
         let initiator_addr = addr_of(terms.initiator)
-        let to_initiator = when outputs |> list.head is {
-          Some(o) -> o.address == initiator_addr
-          None -> False
+        let consumed = tx.inputs |> list.find(fn(i: Input) { i.output_reference == own_ref })
+        let escrow_value = when consumed is {
+          Some(input) -> input.output.value
+          None -> assets.zero
         }
-        auth_init && auth_ben && single_output && to_initiator
+        let full_ok = same_value(
+          total_to(outputs, initiator_addr),
+          escrow_value,
+        )
+        auth_init && auth_ben && full_ok
       }
     }
   }
@@ -132,6 +148,42 @@ validator escrow(fee_sink: Address) {
 // Build a payment-only Address from a Credential (no stake part).
 fn addr_of(cred: Credential) -> Address {
   Address { payment_credential: cred, stake_credential: None }
+}
+
+/// Total value flowing to `addr` across `outputs`.
+fn total_to(outputs: List<Output>, addr: Address) -> Assets {
+  outputs
+  |> list.filter(fn(o: Output) { o.address == addr })
+  |> list.foldl(assets.zero, fn(o: Output, acc: Assets) { assets.merge(acc, o.value) })
+}
+
+/// Scale every asset of `value` by `bps` basis points, flooring per asset.
+fn scale_by(value: Assets, bps: Int) -> Assets {
+  value
+  |> assets.policies()
+  |> list.foldl(
+    assets.zero,
+    fn(policy: PolicyId, acc: Assets) {
+      value
+      |> assets.tokens(policy)
+      |> dict.to_pairs()
+      |> list.foldl(
+        acc,
+        fn(pair: Pair<AssetName, Int>, acc2: Assets) {
+          let Pair(name, qty) = pair
+          assets.merge(acc2, assets.from_asset(policy, name, (qty * bps) / 10000))
+        },
+      )
+    },
+  )
+}
+
+/// Structural equality on `Assets` (zero-quantity entries are stripped by the
+/// stdlib, so both differences must be empty).
+fn same_value(left: Assets, right: Assets) -> Bool {
+  assets.is_zero(assets.difference(left, right)) && assets.is_zero(
+    assets.difference(right, left),
+  )
 }
 
 // --------------------------------- TESTS --------------------------------------
@@ -165,6 +217,21 @@ fn mock_terms_no_refund() -> Terms {
   Terms { ..t, deadline_ms: 0 }
 }
 
+// The escrow UTxO the mocked transaction consumes. Plutus v3 resolves inputs,
+// so every branch can read the exact value being released (10 ADA, matching
+// the amounts used across these tests).
+fn mock_escrowown_ref() -> Input {
+  Input {
+    output_reference: dummy_out_ref,
+    output: Output {
+      address: mock_fee_sink(),
+      value: from_lovelace(10_000_000),
+      datum: NoDatum,
+      reference_script: None,
+    },
+  }
+}
+
 // Helper: build a transaction with given outputs, signers, and validity range.
 fn build_tx(
   outputs: List<Output>,
@@ -173,6 +240,7 @@ fn build_tx(
 ) -> Transaction {
   Transaction {
     ..placeholder,
+    inputs: [mock_escrowown_ref()],
     outputs,
     validity_range,
     extra_signatories: signers,

@@ -1,4 +1,5 @@
-import { getBundledValidators, hasBundledBlueprint, EscrowContract } from "./contract.js";
+import { deserializeAddress } from "@meshsdk/core";
+import { getBundledValidators, hasBundledBlueprint, EscrowContract, Credential } from "./contract.js";
 import { createEscrowContractFromEnv, loadEnv, topupOnDevnet } from "./node.js";
 
 function printStatus(): void {
@@ -46,20 +47,41 @@ function requireEnv() {
   return env.env;
 }
 
-async function create(tokenName: string, lovelace: string): Promise<void> {
+async function create(tokenName: string, lovelace: string, beneficiary: string, deadline: string): Promise<void> {
   const env = requireEnv();
-  const { contract, wallet, provider } = await createEscrowContractFromEnv({ env });
+  const { contract, wallet } = await createEscrowContractFromEnv({ env });
 
-  const address = await wallet.getChangeAddress();
-  const topped = await topupOnDevnet(provider, address, "10000");
-  if (topped) console.log(`Funded ${address.slice(0, 20)}… from the devnet faucet.`);
+  // Derive initiator from wallet's payment key hash
+  const changeAddr = await wallet.getChangeAddress();
+  const { pubKeyHash } = deserializeAddress(changeAddr);
+  const initiator: Credential = { kind: "key", hash: pubKeyHash };
+  
+  // Parse beneficiary (bech32 address or 56-char hex key hash)
+  let benCredential: Credential;
+  if (beneficiary.startsWith("addr_test1") || beneficiary.startsWith("addr1")) {
+    const { pubKeyHash: benHash } = deserializeAddress(beneficiary);
+    benCredential = { kind: "key", hash: benHash };
+  } else if (/^[0-9a-f]{56}$/i.test(beneficiary)) {
+    benCredential = { kind: "key", hash: beneficiary };
+  } else {
+    throw new Error("Invalid beneficiary: must be bech32 address or 56-char hex key hash");
+  }
+
+  // Parse deadline: absolute ms timestamp or relative "+<seconds>"
+  let deadlineMs: bigint;
+  if (deadline.startsWith("+")) {
+    const seconds = parseInt(deadline.slice(1), 10);
+    deadlineMs = BigInt(Date.now() + seconds * 1000);
+  } else {
+    deadlineMs = BigInt(deadline);
+  }
 
   const built = await contract.createEscrow({
-    initiator: { kind: "key", hash: (await wallet.getRewardAddresses())[0]?.slice(0, 56) ?? "" }, // placeholder - would need proper key hash extraction
-    beneficiary: { kind: "key", hash: "RECIPIENT_KEY_HASH" }, // would be passed as arg
-    deadlineMs: 1700000000000n,
+    initiator,
+    beneficiary: benCredential,
+    deadlineMs,
     feeBps: 25n,
-    journalRef: "demo",
+    journalRef: tokenName,
     value: { lovelace: BigInt(lovelace) },
   });
   await built.sign();
@@ -109,8 +131,8 @@ async function main(): Promise<void> {
       printStatus();
       break;
     case "create":
-      if (args.length < 2) throw new Error("usage: create <tokenName> <lovelace>");
-      await create(args[0]!, args[1]!);
+      if (args.length < 4) throw new Error("usage: create <tokenName> <lovelace> <beneficiary> <deadline>");
+      await create(args[0]!, args[1]!, args[2]!, args[3]!);
       break;
     case "release":
       if (args.length < 1) throw new Error("usage: release <createTxHash>");

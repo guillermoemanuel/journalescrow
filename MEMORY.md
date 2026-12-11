@@ -48,6 +48,30 @@
   - Parameter: `feeSink: Address` (protocol treasury)
   - Branches: Release (auth initiator), Refund (interval ≥ deadlineMs), Cancel (auth both)
   - Fee calc: `fee = floor(totalLovelace * feeBps / 10000)` on-chain
+  - **Fixed**: Use resolved input value (not sum of outputs) for fee calculation
+  - **Fixed**: Per-asset fee scaling (`scale_by`) matching spec VR-1
+  - **Fixed**: Refund/Cancel allow change output alongside full value to initiator
+  - **Tests**: 10/10 green (verified via Aiken probes)
+  
+### 2026-12-10 — Off-Chain Implementation
+- **Contract**: `off-chain/src/contract.ts`
+  - **Fixed**: Datum encoding wrapped in `mConStr0([...])` for `Option<Terms>` (probe verified)
+  - **Fixed**: `readTerms` unwraps `Some` wrapper (Constr 0 [Terms])
+  - **Fixed**: `releaseEscrow` computes fee per-asset against escrow value only
+  - **Fixed**: Added `scaleByPerAsset` and `subtractAssets` helpers
+  
+- **CLI**: `off-chain/src/cli.ts`
+  - **Fixed**: `create` accepts real beneficiary (bech32 or key hash) and deadline (absolute or relative)
+  - **Fixed**: Derives initiator from wallet's payment key hash
+  - **Fixed**: Uses token name as journalRef
+  
+- **Config**: `.env.local`
+  - **Fixed**: `FEE_SINK_ADDRESS` set to distinct address (not wallet change address)
+
+### 2026-12-10 — Preprod Deployment
+- **Script address**: `addr_test1wrl8up2ydwqwta49cmvyv5mqt6mz7tpdznwxvpk4qczsgkqkvamfw`
+- **First escrow**: tx `3ff1df2dcfe8394cd6f8fa088816e64005643b6b3105c2f6e94f8625b1647e28`
+- **Tests**: On-chain 10/10, off-chain 2/2 (integration skipped, no devnet)
   - `mint == []` enforced (no mint/burn in terminal branches)
   - Domain checks: `feeBps ∈ [0,10000]`, `deadlineMs ≥ 0`, `journalRef ≤ 32 bytes`
   - Uses `contracts_library/authorization.is_authorized` + `aiken/interval`

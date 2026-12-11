@@ -14,6 +14,7 @@ import {
   output,
   resolveScriptHash,
   spend,
+  stringToHex,
   TxBuilder,
   TxWallet,
   UTxO,
@@ -113,7 +114,9 @@ export class EscrowContract {
   }
 
   private escrowCbor(): string {
-    return applyParamsToScript(this.escrowCompiledCode, [addressToData(this.feeSinkAddress)], "JSON");
+    // addressToData returns Mesh Data (mConStr0 objects), so the params type
+    // must be "Mesh" — passing "JSON" makes the parser reject it.
+    return applyParamsToScript(this.escrowCompiledCode, [addressToData(this.feeSinkAddress)], "Mesh");
   }
 
   getScripts(): { escrowScript: string; escrowAddress: string } {
@@ -134,13 +137,13 @@ export class EscrowContract {
         value: params.value,
         datum: {
           type: "inline",
-          data: [
+          data: mConStr0([
             credentialToData(params.initiator),
             credentialToData(params.beneficiary),
             params.deadlineMs,
             params.feeBps,
-            params.journalRef,
-          ],
+            stringToHex(params.journalRef),
+          ]),
         },
         label: "escrow",
       }),
@@ -156,14 +159,17 @@ export class EscrowContract {
     initiator: Credential; beneficiary: Credential; deadlineMs: bigint; feeBps: bigint; journalRef: string;
   } {
     const inline = deserializeDatum<List>(escrowUtxo.output.plutusData!).list;
+    // inline is Constr 0 [Terms] → fields[0] is the Terms record (Constr 0 [5 fields])
+    const termsConstr = inline[0] as { constructor: 0; fields: unknown[] };
+    const termsList = termsConstr.fields as unknown[];
     const parseCred = (c: unknown): Credential => {
       const m = c as { constructor: number; fields: unknown[] };
       return { kind: m.constructor === 1 ? "script" : "key", hash: (m.fields[0] as { bytes: string }).bytes };
     };
     return {
-      initiator: parseCred(inline[0]), beneficiary: parseCred(inline[1]),
-      deadlineMs: BigInt((inline[2] as Integer).int), feeBps: BigInt((inline[3] as Integer).int),
-      journalRef: (inline[4] as { bytes: string }).bytes,
+      initiator: parseCred(termsList[0]), beneficiary: parseCred(termsList[1]),
+      deadlineMs: BigInt((termsList[2] as Integer).int), feeBps: BigInt((termsList[3] as Integer).int),
+      journalRef: (termsList[4] as { bytes: string }).bytes,
     };
   }
 
@@ -171,15 +177,32 @@ export class EscrowContract {
   releaseEscrow = async (escrowUtxo: { output: { plutusData: string; amount: { unit: string; quantity: string }[] } }): Promise<BuiltTx> => {
     const terms = this.readTerms(escrowUtxo);
     const escrowScript = this.escrowCbor();
-    const totalLovelace = escrowUtxo.output.amount.filter((a) => a.unit === "lovelace").reduce((sum, a) => sum + BigInt(a.quantity), 0n);
-    const fee = (totalLovelace * terms.feeBps) / 10000n;
-    const net = totalLovelace - fee;
-
+    
+    // Compute fee per-asset against escrow value only (matching on-chain scale_by)
+    const escrowAmount = escrowUtxo.output.amount;
+    const fee = this.scaleByPerAsset(escrowAmount, terms.feeBps);
+    const net = this.subtractAssets(escrowAmount, fee);
+    
     return this.builder.build([
       spend.plutus({ utxo: escrowUtxo as any, script: { code: escrowScript, version: LANGUAGE_VERSION }, redeemer: { data: mConStr0([]) }, label: "escrow" }),
-      output({ address: this.payoutAddress(terms.beneficiary), value: { lovelace: net }, label: "beneficiary" }),
-      output({ address: this.feeSinkAddress, value: { lovelace: fee }, label: "feeSink" }),
+      output({ address: this.payoutAddress(terms.beneficiary), value: net, label: "beneficiary" }),
+      output({ address: this.feeSinkAddress, value: fee, label: "feeSink" }),
     ], { payer: this.wallet });
+  }
+
+  private scaleByPerAsset(amount: { unit: string; quantity: string }[], bps: bigint): { unit: string; quantity: string }[] {
+    return amount.map(a => ({
+      unit: a.unit,
+      quantity: String((BigInt(a.quantity) * bps) / 10000n)
+    })).filter(a => a.quantity !== "0");
+  }
+
+  private subtractAssets(a: { unit: string; quantity: string }[], b: { unit: string; quantity: string }[]): { unit: string; quantity: string }[] {
+    const mapB = new Map(b.map(x => [x.unit, BigInt(x.quantity)]));
+    return a.map(x => {
+      const sub = BigInt(x.quantity) - (mapB.get(x.unit) ?? 0n);
+      return { unit: x.unit, quantity: String(sub) };
+    }).filter(x => x.quantity !== "0" && x.quantity !== "");
   }
 
   // T3 - REFUND
