@@ -33,8 +33,26 @@ test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 
+# --- Frontend (React + Vite) ---
+build-frontend:
+    @echo '{{BOLD + CYAN}}▶ frontend · building · Vite{{NORMAL}}'
+    @cd frontend && npm run build
+
+dev-frontend:
+    @echo '{{BOLD + CYAN}}▶ frontend · dev server · Vite{{NORMAL}}'
+    @cd frontend && npm run dev
+
+# --- Backend/BFF (Node + Fastify) ---
+build-backend:
+    @echo '{{BOLD + CYAN}}▶ backend · building · TypeScript{{NORMAL}}'
+    @cd backend && npm run build
+
+dev-backend:
+    @echo '{{BOLD + CYAN}}▶ backend · dev server · Fastify{{NORMAL}}'
+    @cd backend && npm run dev
+
 # --- Aggregate tasks ---
-build: build-on-chain build-off-chain
+build: build-on-chain build-off-chain build-frontend build-backend
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
 
 # Build the blueprint first (consumers read ../blueprint/plutus.json), then run
@@ -42,6 +60,14 @@ build: build-on-chain build-off-chain
 # blueprint producer, so it builds and tests first.
 test: build-on-chain test-on-chain test-off-chain test-integration
     @echo '{{BOLD + BLACK + BG_GREEN}}  ✓  All tests passed  {{NORMAL}}'
+
+# One-command frontend+backend against preprod (hackathon requirement)
+frontend:
+    @echo '{{BOLD + MAGENTA}}▶ Journal Escrows · full stack (preprod){{NORMAL}}'
+    @echo 'Starting backend (Fastify + WS) on :3001...'
+    @cd backend && npm run dev &
+    @echo 'Starting frontend (Vite) on :5173...'
+    @cd frontend && npm run dev
 
 clean:
     just -f on-chain/Justfile clean
