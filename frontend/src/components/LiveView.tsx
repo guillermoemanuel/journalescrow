@@ -147,6 +147,13 @@ export function LiveView({ role, onExit }: { role: LiveRole; onExit: () => void 
         <button className="btn btn-secondary text-xs ml-auto" onClick={onExit}>Exit session</button>
       </div>
 
+      {/* Public-host warning: the demo sessions are shared and unauthenticated. */}
+      <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 text-xs px-4 py-2">
+        ⚠️ <strong>Public testnet demo.</strong> These Preprod wallets are shared and
+        the sessions are not authenticated — anyone on this page can create, release,
+        refund or cancel escrows with them. Test ADA only; never send real funds.
+      </div>
+
       {/* Actors */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {(["initiator", "beneficiary"] as LiveRole[]).map((r) => {

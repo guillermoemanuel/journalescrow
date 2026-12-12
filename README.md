@@ -81,6 +81,55 @@ addresses (`addr_test1q…`), confirmed via Blockfrost output inspection.
 | Cancel (both signers) | `4c6b9892041ee5c0631eaacabc7d1888ccf97a5d98a59f00f42106424c7050d5` | `5521710` |
 | Active demo escrow | `6364ed7e75218afb70c2cc4d3e6c58acdcca870cdfaaf9a767dfa545aa808b57` | `5521715` |
 
+## Hosting (Vercel + Render)
+
+The repo ships ready-to-use configs for both hosts (no CLIs required):
+
+| Piece | Host | Config | URL |
+|-------|------|--------|-----|
+| BFF (Fastify, builds & submits txs) | **Render** | [`render.yaml`](render.yaml) | `https://journalescrow-bff.onrender.com` |
+| Frontend (React + Vite) | **Vercel** | [`vercel.json`](vercel.json) | your `*.vercel.app` project |
+
+### 1. Render (deploy the BFF first)
+
+1. Render → **New → Blueprint** → connect `guillermoemanuel/journalescrow`
+   (Render detects `render.yaml` automatically).
+2. After the first deploy, set the three secrets in
+   **Environment → Secrets/Env Vars** (they are `sync: false` on purpose —
+   never commit them):
+   - `MNEMONIC` — initiator test wallet (same as `off-chain/.env.local`)
+   - `BENEFICIARY_MNEMONIC` — beneficiary test wallet
+   - `DEMETER_API_KEY` — chain indexer key (same as `off-chain/.env.local`)
+3. The build installs aiken **v1.1.24**, runs `aiken build` (regenerating the
+   gitignored `blueprint/plutus.json`), bundles it into the off-chain library
+   and installs the backend deps. Start command: `npx tsx src/index.ts`.
+4. Verify: `https://journalescrow-bff.onrender.com/health` → `{"status":"ok"}`.
+
+> Free instances spin down after ~15 min idle; the first request after that
+> takes ~1 min (cold start).
+
+### 2. Vercel (deploy the frontend)
+
+1. Vercel → **Add New → Project** → import the same repo. Leave
+   **Root Directory** empty (the repo root); `vercel.json` sets
+   `buildCommand` (`cd frontend && npm run build`) and
+   `outputDirectory` (`frontend/dist`) itself.
+2. If your Render URL differs from the default, edit `destination` in
+   `vercel.json` to your actual `*.onrender.com` URL and redeploy — the
+   frontend calls the BFF through same-origin `/api/*` rewrites.
+3. Deploy. No frontend env vars are required.
+
+### Notes
+
+- **Live demo mode is ON** (`LIVE_MODE=true`): the two demo sessions sign
+  Preprod transactions with the server-side test wallets. The sessions are
+  **not authenticated**, so the UI shows a permanent public-demo warning —
+  the wallets hold test ADA only, never real funds.
+- Wallet flow (CIP-30, e.g. Eternl/Lace) works independently of live mode:
+  the BFF builds the unsigned transaction and the browser wallet signs it.
+- Both demo sessions must reach the **same BFF instance** (Render single
+  instance) so the two-party cancel hand-off stays consistent.
+
 ## Two-Party Cancel (Real Wallets)
 
 When the initiator and beneficiary are different CIP-30 wallets, `Cancel` requires

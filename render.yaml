@@ -1,0 +1,43 @@
+# Render blueprint — Journal Escrows BFF (Fastify + MeshJS, Preprod).
+#
+# Deploy: Render dashboard → New → Blueprint → connect this repo
+# (Render auto-detects this file). After the first deploy, set the three
+# secrets marked `sync: false` in Environment → Secrets/Env Vars:
+#
+#   MNEMONIC              test wallet that pays/locks (initiator session)
+#   BENEFICIARY_MNEMONIC  test wallet that receives (beneficiary session)
+#   DEMETER_API_KEY       chain indexer key (same value as off-chain/.env.local)
+#
+# CARDANO_NETWORK, BLOCKFROST_API_KEY, FEE_SINK_ADDRESS and LIVE_MODE come
+# from the committed root .env (the cardano-init connection seam); explicit
+# values below simply pin them. The build regenerates the validator blueprint
+# with aiken (blueprint/plutus.json is a gitignored build artifact), then
+# bundles it into the off-chain library the BFF imports.
+services:
+  - type: web
+    name: journalescrow-bff
+    runtime: node
+    plan: free
+    buildCommand: >-
+      curl --proto '=https' --tlsv1.2 -LsSf https://github.com/aiken-lang/aiken/releases/download/v1.1.24/aiken-installer.sh | sh &&
+      export PATH="$HOME/.aiken/bin:$PATH" &&
+      cd on-chain && aiken build && cp -f plutus.json ../blueprint/plutus.json && cd .. &&
+      cd off-chain && npm install --no-fund --no-audit && npm run bundle-blueprint && cd .. &&
+      cd backend && npm install --no-fund --no-audit
+    startCommand: cd backend && npx tsx src/index.ts
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: CARDANO_NETWORK
+        value: preprod
+      - key: LIVE_MODE
+        value: "true"
+      - key: FEE_SINK_ADDRESS
+        value: addr_test1qzttdu6d96klw8xvme7ctwuv0jg7xns0vm35ksv4l722aupyayzk39uascqj78hynwh3ax5w8ch5n9062k0vpnj3dlpsjt6afz
+      - key: MNEMONIC
+        sync: false
+      - key: BENEFICIARY_MNEMONIC
+        sync: false
+      - key: DEMETER_API_KEY
+        sync: false

@@ -164,6 +164,28 @@
   - **Note**: 7-field datum raised min-ADA to ~2.013 — create with ≥ 3 ADA.
 - **Tests**: `just build` + `just test` green (21 on-chain + 5 off-chain).
 
+### 2026-12-12 — Deploy Configs (Vercel + Render)
+- **Decision** (user): configs prepared in-repo, deployed manually by the user;
+  **LIVE_MODE stays ON publicly with a visible warning** (test ADA only, demo
+  sessions are unauthenticated); validator bytecode regenerated **on Render's
+  build** with aiken (no artifacts committed).
+- **`render.yaml`** (repo root): web service `journalescrow-bff`, free plan,
+  health `/health`. Build: aiken-installer **v1.1.24** → `aiken build` → copy
+  `plutus.json` to `blueprint/` → `off-chain npm install` + `bundle-blueprint`
+  → `backend npm install`. Start: `cd backend && npx tsx src/index.ts`
+  (`tsx` moved to backend **dependencies** so it survives `--omit=dev`).
+  Secrets `sync: false` (set in dashboard): `MNEMONIC`, `BENEFICIARY_MNEMONIC`,
+  `DEMETER_API_KEY`; `FEE_SINK_ADDRESS`/`CARDANO_NETWORK`/`LIVE_MODE` pinned.
+- **`vercel.json`** (repo root): `installCommand` no-op (root has no
+  package.json), `buildCommand` = frontend install+`tsc -b && vite build`,
+  `outputDirectory` = `frontend/dist`, rewrite `/api/:path*` →
+  `https://journalescrow-bff.onrender.com/api/:path*` (same-origin proxy, so
+  CORS is a non-issue; no SPA fallback needed — the app has no router).
+- **UI**: permanent amber warning banner in `LiveView` (shared, unauthenticated
+  demo wallets; test ADA only).
+- **README**: new "Hosting (Vercel + Render)" section with step-by-step
+  deploy + secret setup.
+
 ---
 
 ## Current Technical State
@@ -178,6 +200,9 @@
 | **Frontend** | ✅ Done | React 19 + Vite + Tailwind + shadcn/ui; CIP-30 + Live mirror mode + role-aware UI + Dashboard cancel badge |
 | **BFF (Fastify)** | ✅ Done | REST + WS journal; tx builders (create/release/refund/cancel), two-party cancel hand-off (persisted), `/live/*` demo mode |
 | **`just frontend`** | ✅ Done | Single-command dev (concurrent vite + tsx backend) |
+| **`.env.example`** | ✅ Verified | Root + off-chain templates complete (network, chain keys, LIVE_MODE, mnemonics) |
+| **Git** | ✅ Pushed | `f6b6ef1` on `main` → `https://github.com/guillermoemanuel/journalescrow` |
+| **Deploy configs** | ✅ Prepared | `render.yaml` (BFF, aiken-in-build, secrets sync:false) + `vercel.json` (frontend, /api rewrites); awaiting user's manual deploy |
 | **Pitch PDF** | ⬜ Not started | Business model + profitability |
 | **README** | ✅ Updated | Addresses, verified txs, commands, `.env.example`, two-party cancel flow |
 
@@ -198,10 +223,10 @@
 
 ## Immediate Next Actions (Priority Order)
 
-1. **`.env.example` verification** — ensure root + backend + frontend templates are complete.
-2. **Pitch** — 8-slide deck + 3-min demo video showing profitability (due 15 Dec 18:00 UTC).
-3. **Deploy** — frontend on **Vercel** + BFF on **Render** (single instance, so the two-party cancel hand-off stays consistent).
-4. **Submission** — final commit SHA + repo URL + hosted frontend before **13 Dec 18:00 UTC**.
+1. ~~**`.env.example` verification**~~ ✅ — root + off-chain templates confirmed complete.
+2. **Deploy (manual, configs ready)** — user: Render Blueprint (set `MNEMONIC`, `BENEFICIARY_MNEMONIC`, `DEMETER_API_KEY`) → paste Render URL into `vercel.json` `destination` → Vercel import. **Required for submission (13 Dec 18:00 UTC).**
+3. **Pitch** — 8-slide deck + 3-min demo video showing profitability (due 15 Dec 18:00 UTC).
+4. **Submission** — final commit SHA (update here after the last push) + repo URL + hosted frontend before **13 Dec 18:00 UTC**.
 5. **Live e2e (optional)** — two Lace accounts on Preprod: request cancel from A, badge + approve from B (needs a 2nd CIP-30 account funded from the faucet).
 
 ---

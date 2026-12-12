@@ -16,11 +16,11 @@
     "@meshsdk/core": "^2.0.1",
     "@meshsdk/core-cst": "^2.0.1",
     "fastify": "^5.0.0",
+    "tsx": "^4.19.0",
     "zod": "^3.24.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "tsx": "^4.19.0",
     "typescript": "~5.7.2",
     "vitest": "^2.1.0"
   }
