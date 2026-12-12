@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getPermissions } from "../lib/roles";
 
 export type LiveRole = "initiator" | "beneficiary";
 
@@ -226,6 +227,16 @@ export function LiveView({ role, onExit }: { role: LiveRole; onExit: () => void 
             const fee = (e.lovelace * e.feeBps) / 10_000 / 1e6;
             const feeOut = Math.max(fee, MIN_FEE_SINK_ADA);
             const net = e.lovelace / 1e6 - fee;
+            // Same permission matrix as the real-wallet mode, fed by the session role + server-side key match.
+            const perms = getPermissions({
+              isInitiator: isIni && e.mine.initiator,
+              isBeneficiary: !isIni && e.mine.beneficiary,
+              expired,
+            });
+            // Cancel is dual-auth on-chain and this live session only holds the
+            // demo keys: when the escrow pays to an external wallet, nobody
+            // here can ever co-sign it (the backend rejects it too).
+            const cancelBlocked = perms.isInitiator && !e.mine.beneficiary;
             return (
               <div key={`${e.txHash}#${e.index}`} className="card">
                 <div className="flex flex-wrap items-center gap-3 mb-2">
@@ -245,20 +256,42 @@ export function LiveView({ role, onExit }: { role: LiveRole; onExit: () => void 
                 </p>
 
                 {isIni ? (
-                  <div className="flex flex-wrap gap-2">
-                    <button className="btn btn-success" disabled={busy !== null} onClick={() => run("Release", "/release", { txHash: e.txHash })}>🚀 Release</button>
-                    <button className="btn btn-warning" disabled={busy !== null || !expired} title={expired ? "" : "Only after the deadline"} onClick={() => run("Refund", "/refund", { txHash: e.txHash })}>⏰ Refund{expired ? "" : " (locked)"}</button>
-                    <button className="btn btn-danger" disabled={busy !== null || e.cancelRequested} onClick={() => run("Cancel request", "/cancel/request", { txHash: e.txHash })}>
-                      🤝 {e.cancelRequested ? "Cancel requested — waiting for beneficiary" : "Request cancel"}
-                    </button>
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-2">
+                      <button className="btn btn-success" disabled={busy !== null || !perms.release.enabled} title={perms.release.reason ?? ""} onClick={() => run("Release", "/release", { txHash: e.txHash })}>🚀 Release</button>
+                      <button className="btn btn-warning" disabled={busy !== null || !perms.refund.enabled} title={perms.refund.reason ?? ""} onClick={() => run("Refund", "/refund", { txHash: e.txHash })}>⏰ Refund{expired ? "" : " (locked)"}</button>
+                      <button
+                        className="btn btn-danger"
+                        disabled={busy !== null || e.cancelRequested || !perms.cancel.enabled || cancelBlocked}
+                        title={cancelBlocked
+                          ? "Cancel needs the beneficiary's co-signature — this escrow pays to an external wallet this session doesn't control."
+                          : e.cancelRequested
+                            ? "Waiting for the beneficiary session to co-sign."
+                            : (perms.cancel.reason ?? "")}
+                        onClick={() => run("Cancel request", "/cancel/request", { txHash: e.txHash })}
+                      >
+                        🤝 {e.cancelRequested ? "Cancel requested — waiting for beneficiary" : "Request cancel"}
+                      </button>
+                    </div>
+                    {cancelBlocked && (
+                      <p className="text-xs text-amber-300/90 bg-amber-500/10 border border-amber-500/30 rounded px-3 py-2">
+                        🤝 Cancel needs both parties' signatures on-chain. This escrow pays to an external
+                        wallet, so this session can't co-sign a cancel — only that wallet can, from its own
+                        (CIP-30) wallet. Release works now; Refund becomes available after the deadline.
+                      </p>
+                    )}
                   </div>
-                ) : e.cancelRequested ? (
+                ) : e.cancelRequested && perms.cancel.enabled ? (
                   <div className="flex items-center gap-3 p-3 rounded bg-amber-500/10 border border-amber-500/30">
                     <span className="text-sm text-amber-300">The initiator asked to cancel this escrow. Your co-signature is required.</span>
                     <button className="btn btn-danger ml-auto" disabled={busy !== null} onClick={() => run("Cancel (co-sign)", "/cancel/approve", { txHash: e.txHash })}>✍️ Approve & co-sign</button>
                   </div>
                 ) : (
-                  <p className="text-xs text-[var(--muted-foreground)]">Waiting on the initiator (release, refund after deadline, or cancel).</p>
+                  <p className="text-xs text-[var(--muted-foreground)]">
+                    {e.mine.beneficiary
+                      ? "Waiting on the initiator (release, refund after deadline, or cancel)."
+                      : "You are not the beneficiary of this escrow (it was created for a different key)."}
+                  </p>
                 )}
               </div>
             );
@@ -300,24 +333,62 @@ function CreateForm({
 }: {
   beneficiary: string;
   busy: boolean;
-  onSubmit: (body: { journalRef: string; amountAda: number; deadlineSeconds: number; feeBps: number }) => void;
+  onSubmit: (body: { beneficiary: string; journalRef: string; amountAda: number; deadlineSeconds: number; feeBps: number }) => void;
 }) {
   const [journalRef, setJournalRef] = useState("");
   const [amount, setAmount] = useState("10");
   const [deadline, setDeadline] = useState("3600");
   const [feeBps, setFeeBps] = useState("25");
+  const [beneficiaryAddr, setBeneficiaryAddr] = useState(beneficiary || "addr_test1qp8lq826q84wsnhklqg3e4a4mprc3uhkdqp75r9fy4pddgq6z4mj2l4g5vtp58r4htfy00nd3ugyr6mpux20qlvwfnzsp49r07");
+  const [beneficiaryError, setBeneficiaryError] = useState<string | null>(null);
+
+  const handleBeneficiaryChange = (value: string) => {
+    setBeneficiaryAddr(value);
+    if (value.trim()) {
+      const addr = value.trim();
+      if (!/^(addr_test1|addr1|addr_shared1)/.test(addr)) {
+        setBeneficiaryError("Invalid address format. Expected a Cardano payment address (addr_test1... or addr1...)");
+      } else if (addr.startsWith("stake_")) {
+        setBeneficiaryError("Stake addresses are not valid as escrow beneficiaries. Use a payment address (addr_...)");
+      } else {
+        const separatorIdx = addr.indexOf("1", addr.length > 4 ? 4 : 0);
+        if (separatorIdx <= 0) setBeneficiaryError("Malformed address: missing checksum separator");
+        else {
+          const dataPart = addr.slice(separatorIdx + 1);
+          if (dataPart.length < 32) setBeneficiaryError("Malformed address: too short");
+          else if (!/^[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+$/.test(dataPart)) {
+            setBeneficiaryError("Invalid character in address. Allowed alphabet: qpzry9x8gf2tvdw0s3jn54khce6mua7l (note: no 'b', 'i', 'o' or '1' in the data part)");
+          } else {
+            setBeneficiaryError(null);
+          }
+        }
+      }
+    } else {
+      setBeneficiaryError(null);
+    }
+  };
 
   return (
     <form
       className="card max-w-lg space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        onSubmit({ journalRef: journalRef || "journal-escrow", amountAda: Number(amount), deadlineSeconds: Number(deadline), feeBps: Number(feeBps) });
+        onSubmit({ beneficiary: beneficiaryAddr, journalRef: journalRef || "journal-escrow", amountAda: Number(amount), deadlineSeconds: Number(deadline), feeBps: Number(feeBps) });
       }}
     >
       <div>
-        <label className="label">Beneficiary (the other session)</label>
-        <p className="input font-mono text-xs break-all opacity-80">{beneficiary}</p>
+        <label className="label">Beneficiary Address (the other session)</label>
+        <input
+          type="text"
+          className={`input ${beneficiaryError ? "border-red-500 focus:border-red-500" : ""}`}
+          placeholder="addr_test1... or addr1..."
+          value={beneficiaryAddr}
+          onChange={(e) => handleBeneficiaryChange(e.target.value)}
+          required
+        />
+        {beneficiaryError && (
+          <p className="mt-1 text-xs text-red-400">{beneficiaryError}</p>
+        )}
       </div>
       <div className="grid grid-cols-2 gap-4">
         <div>

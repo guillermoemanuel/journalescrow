@@ -44,7 +44,32 @@ type Live = {
 };
 
 let liveP: Promise<Live> | null = null;
-const pendingCancel = new Map<string, number>(); // escrowTx -> requestedAt
+
+// Pending cancel requests, persisted to disk so a backend restart doesn't lose
+// a request that the beneficiary session still has to co-sign.
+const PENDING_CANCEL_FILE = resolve(HERE, "../../data/live-pending-cancel.json");
+
+function loadPendingCancel(): Map<string, number> {
+  try {
+    if (existsSync(PENDING_CANCEL_FILE)) {
+      const entries: unknown = JSON.parse(readFileSync(PENDING_CANCEL_FILE, "utf8"));
+      if (Array.isArray(entries)) return new Map(entries as [string, number][]);
+    }
+  } catch {
+    /* corrupt file: start over */
+  }
+  return new Map();
+}
+const pendingCancel = loadPendingCancel(); // escrowTx -> requestedAt
+
+function persistPendingCancel() {
+  try {
+    mkdirSync(dirname(PENDING_CANCEL_FILE), { recursive: true });
+    writeFileSync(PENDING_CANCEL_FILE, JSON.stringify([...pendingCancel], null, 2));
+  } catch {
+    /* pending set stays in memory */
+  }
+}
 
 function loadJournal(): JournalEvent[] {
   try {
@@ -257,7 +282,7 @@ export async function liveRoutes(app: FastifyInstance) {
     if (!need(req, reply, "initiator")) return;
     return guard(reply, async () => {
       const live = await getLive();
-      const { journalRef, amountAda, deadlineSeconds, feeBps } = (req.body ?? {}) as any;
+      const { journalRef, amountAda, deadlineSeconds, feeBps, beneficiary } = (req.body ?? {}) as any;
       const ada = Number(amountAda);
       const secs = Number(deadlineSeconds);
       if (!Number.isFinite(ada) || ada < 2) {
@@ -268,11 +293,39 @@ export async function liveRoutes(app: FastifyInstance) {
         reply.code(400);
         return { error: "Deadline must be a positive number of seconds." };
       }
+      // Beneficiary: optional bech32 payment address (or 56-hex key hash) so the
+      // initiator can pay out to any key, not just the demo beneficiary session.
+      // Defaults to the server-side beneficiary key when omitted.
+      let benCredential: { kind: "key" | "script"; hash: string } = {
+        kind: "key",
+        hash: live.hashes.beneficiary,
+      };
+      const benRaw = typeof beneficiary === "string" ? beneficiary.trim() : "";
+      if (benRaw) {
+        try {
+          if (/^[0-9a-f]{56}$/i.test(benRaw)) {
+            benCredential = { kind: "key", hash: benRaw.toLowerCase() };
+          } else {
+            const { deserializeAddress } = await import("@meshsdk/core");
+            const { pubKeyHash, scriptHash } = deserializeAddress(benRaw);
+            benCredential = scriptHash
+              ? { kind: "script", hash: scriptHash }
+              : { kind: "key", hash: pubKeyHash };
+          }
+        } catch {
+          reply.code(400);
+          return { error: "Invalid beneficiary address: expected a bech32 payment address (addr_test1… / addr1…)." };
+        }
+        if (benCredential.hash === live.hashes.initiator) {
+          reply.code(400);
+          return { error: "Beneficiary must be a different key than the initiator." };
+        }
+      }
       // Anchor the deadline to the Preprod tip, not this machine's clock (they drift apart).
       const deadlineMs = BigInt((await tipTimeMs(live)) + Math.round(secs * 1000));
       const built = await live.contract.createEscrow({
         initiator: { kind: "key", hash: live.hashes.initiator },
-        beneficiary: { kind: "key", hash: live.hashes.beneficiary },
+        beneficiary: benCredential,
         deadlineMs,
         feeBps: BigInt(feeBps ?? 25),
         journalRef: (journalRef || "journal-escrow").toString(),
@@ -299,6 +352,12 @@ export async function liveRoutes(app: FastifyInstance) {
           reply.code(404);
           return { error: "Escrow not found (not indexed yet, or already closed). Wait ~30 s and retry." };
         }
+        // Release/refund are signed by this session's initiator key only.
+        const terms = live.contract.readTerms(utxo);
+        if (terms.initiator.hash !== live.hashes.initiator) {
+          reply.code(400);
+          return { error: "This escrow belongs to a different initiator key — this session can't sign it." };
+        }
         const lovelace = lovelaceOf([utxo]);
         const built =
           action === "release"
@@ -307,6 +366,7 @@ export async function liveRoutes(app: FastifyInstance) {
         await built.sign({ partial: false });
         await built.submit();
         pendingCancel.delete(txHash);
+        persistPendingCancel();
         record({ type, actor: "initiator", txHash: built.txHash, escrowTx: txHash, lovelace });
         return { txHash: built.txHash };
       });
@@ -318,8 +378,23 @@ export async function liveRoutes(app: FastifyInstance) {
   app.post("/cancel/request", async (req, reply) => {
     if (!need(req, reply, "initiator")) return;
     return guard(reply, async () => {
+      const live = await getLive();
       const { txHash } = (req.body ?? {}) as any;
+      const utxo = await live.contract.getEscrowUtxo(txHash);
+      if (!utxo) {
+        reply.code(404);
+        return { error: "Escrow not found (not indexed yet, or already closed). Wait ~30 s and retry." };
+      }
+      // Cancel needs BOTH signatures on-chain. This session only holds the demo
+      // keys, so a cancel is only completable when the escrow's beneficiary IS
+      // the demo beneficiary key — otherwise nobody here can ever co-sign it.
+      const terms = live.contract.readTerms(utxo);
+      if (terms.beneficiary.hash !== live.hashes.beneficiary) {
+        reply.code(400);
+        return { error: "This escrow pays to an external wallet: only that wallet can co-sign a cancel, and this session can't do it for them. Use Release now, or Refund after the deadline." };
+      }
       pendingCancel.set(txHash, Date.now());
+      persistPendingCancel();
       record({ type: "cancel_requested", actor: "initiator", txHash, escrowTx: txHash });
       return { ok: true };
     });
@@ -339,12 +414,20 @@ export async function liveRoutes(app: FastifyInstance) {
         reply.code(404);
         return { error: "Escrow not found (already closed?)." };
       }
+      // Refuse to build a cancel whose signatures couldn't possibly match the
+      // datum (e.g. escrow created by/for keys this session doesn't hold).
+      const terms = live.contract.readTerms(utxo);
+      if (terms.initiator.hash !== live.hashes.initiator || terms.beneficiary.hash !== live.hashes.beneficiary) {
+        reply.code(400);
+        return { error: "This escrow wasn't created by both demo sessions — the co-signatures wouldn't match its keys." };
+      }
       const lovelace = lovelaceOf([utxo]);
       const built = await live.contract.cancelEscrow(utxo);
       // Both authorizations are required on-chain: initiator + beneficiary.
       await built.sign({ signers: [live.wallets.initiator, live.wallets.beneficiary], partial: false });
       await built.submit();
       pendingCancel.delete(txHash);
+      persistPendingCancel();
       record({ type: "cancelled", actor: "beneficiary", txHash: built.txHash, escrowTx: txHash, lovelace });
       return { txHash: built.txHash };
     });

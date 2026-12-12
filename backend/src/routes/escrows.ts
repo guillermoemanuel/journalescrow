@@ -87,14 +87,30 @@ export async function escrowRoutes(app: FastifyInstance) {
 
       const utxos = (await response.json()) as any[];
 
-      const escrows = utxos.map((utxo: any) => ({
-        txHash: utxo.tx_hash,
-        outputIndex: utxo.output_index,
-        lovelace: utxo.amount.find((a: any) => a.unit === "lovelace")?.quantity || "0",
-        datum: utxo.inline_datum || null,
-        blockHeight: utxo.block_height,
-        blockTime: utxo.block_time,
-      }));
+      // Decode the inline datum so the UI can match the connected wallet against
+      // the initiator / beneficiary key hashes (role detection).
+      const { parseEscrowTerms } = await import("@off-chain/contract.js");
+      const escrows = utxos.map((utxo: any) => {
+        let terms: ReturnType<typeof parseEscrowTerms> | null = null;
+        try {
+          if (utxo.inline_datum) terms = parseEscrowTerms(utxo.inline_datum);
+        } catch {
+          /* not an escrow datum we can decode */
+        }
+        return {
+          txHash: utxo.tx_hash,
+          outputIndex: utxo.output_index,
+          lovelace: utxo.amount.find((a: any) => a.unit === "lovelace")?.quantity || "0",
+          datum: utxo.inline_datum || null,
+          blockHeight: utxo.block_height,
+          blockTime: utxo.block_time,
+          initiatorHash: terms?.initiator.hash ?? null,
+          beneficiaryHash: terms?.beneficiary.hash ?? null,
+          deadlineMs: terms ? Number(terms.deadlineMs) : null,
+          feeBps: terms ? Number(terms.feeBps) : null,
+          journalRef: terms?.journalRef ?? null,
+        };
+      });
 
       return { escrows, count: escrows.length };
     } catch (err) {
@@ -314,6 +330,44 @@ export async function escrowRoutes(app: FastifyInstance) {
   registerSpendRoute("release", (c, u) => c.releaseEscrow(u));
   registerSpendRoute("refund", (c, u) => c.refundEscrow(u));
   registerSpendRoute("cancel", (c, u) => c.cancelEscrow(u));
+
+  // ── Two-party cancel (co-signature hand-off) ────────────────────────────────
+  // Party A builds + partially signs the cancel tx and parks it here; party B
+  // later fetches it, adds its own signature and submits. In-memory: a backend
+  // restart drops pending requests (just request again).
+  type PendingCancel = {
+    txHash: string;
+    tx: string;
+    witnessSet: string;
+    requestedByHash: string;
+    createdAt: number;
+  };
+  const pendingCancels = new Map<string, PendingCancel>();
+  const HEX = /^[0-9a-fA-F]+$/;
+
+  app.get("/escrows/cancel/pending", async (request) => {
+    const { txHash } = (request.query ?? {}) as any;
+    if (txHash) return { pending: pendingCancels.get(String(txHash)) ?? null };
+    return { pending: [...pendingCancels.values()] };
+  });
+
+  app.post("/escrows/cancel/pending", async (request, reply) => {
+    const { txHash, tx, witnessSet, requestedByHash } = (request.body ?? {}) as any;
+    if (
+      ![txHash, tx, witnessSet, requestedByHash].every((v) => typeof v === "string" && HEX.test(v))
+    ) {
+      reply.code(400);
+      return { error: "txHash, tx, witnessSet and requestedByHash (hex strings) are required" };
+    }
+    const entry: PendingCancel = { txHash, tx, witnessSet, requestedByHash, createdAt: Date.now() };
+    pendingCancels.set(txHash, entry);
+    return { pending: entry };
+  });
+
+  app.delete<{ Params: { txHash: string } }>("/escrows/cancel/pending/:txHash", async (request) => {
+    pendingCancels.delete(request.params.txHash);
+    return { ok: true };
+  });
 
   // POST /api/tx/assemble - CIP-30 signTx returns only the witness set; merge it
   // into the unsigned tx so the wallet can submit a complete transaction.

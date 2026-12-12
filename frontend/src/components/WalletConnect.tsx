@@ -1,5 +1,6 @@
-import { useState, useContext, useEffect } from "react";
-import { WalletContext } from "../App";
+import { useState, useEffect, useRef } from "react";
+import { useWallet } from "../context/WalletContext";
+import { shortAddress } from "../lib/cardano";
 
 // Known Cardano CIP-30 wallets with their metadata
 const KNOWN_WALLETS = [
@@ -34,13 +35,57 @@ function detectInstalledWallets(): typeof KNOWN_WALLETS {
   });
 }
 
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Fallback for non-secure contexts / older browsers
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function CopyButton({ value, label }: { value: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      title={`Copy ${label}`}
+      aria-label={`Copy ${label}`}
+      onClick={async (e) => {
+        e.stopPropagation();
+        if (await copyText(value)) {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        }
+      }}
+      className="shrink-0 text-xs px-2 py-1 rounded border border-[var(--border)] hover:bg-[var(--accent)]"
+    >
+      {copied ? "Copied ✓" : "Copy"}
+    </button>
+  );
+}
+
 export function WalletConnect() {
-  const { connected, address, connect, disconnect, networkId, live, connectLive } =
-    useContext(WalletContext);
+  const { connected, connectedAddress, connectedPkh, connect, disconnect, networkId, live, connectLive, walletId } =
+    useWallet();
   const [showDropdown, setShowDropdown] = useState(false);
   const [installedWallets, setInstalledWallets] = useState<typeof KNOWN_WALLETS>([]);
   const [error, setError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
 
   // Detect installed wallets on mount and periodically
   useEffect(() => {
@@ -60,11 +105,21 @@ export function WalletConnect() {
     };
   }, []);
 
-  const handleConnect = async (walletId: string) => {
+  // Close the dropdown when clicking outside of it
+  useEffect(() => {
+    if (!showDropdown) return;
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setShowDropdown(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showDropdown]);
+
+  const handleConnect = async (id: string) => {
     setError(null);
-    setConnecting(walletId);
+    setConnecting(id);
     try {
-      await connect(walletId);
+      await connect(id);
       setShowDropdown(false);
     } catch (err: any) {
       console.error("Failed to connect:", err);
@@ -74,30 +129,67 @@ export function WalletConnect() {
     }
   };
 
-  // If connected, show address + network warning
-  if (connected && address) {
+  // Connected: Bech32 address in the header + details in the dropdown
+  if (connected) {
     const isPreprod = networkId === 0;
+    const roleLabel = live === "initiator" ? "Initiator" : live === "beneficiary" ? "Beneficiary" : null;
+    const walletName = KNOWN_WALLETS.find((w) => w.id === walletId)?.name ?? walletId;
+    const network = networkId === 0 ? "Preprod / testnet" : networkId === 1 ? "Mainnet" : "Unknown network";
 
     return (
-      <div className="relative">
+      <div className="relative" ref={rootRef}>
         <button
           onClick={() => setShowDropdown(!showDropdown)}
           className={`btn btn-secondary ${!isPreprod ? "border-yellow-500" : ""}`}
+          title={connectedAddress ?? undefined}
         >
-          <span
-            className={`w-2 h-2 rounded-full ${isPreprod ? "bg-green-400" : "bg-yellow-400"}`}
-          />
-          {live ? `🟢 Live · ${live}` : `${address.slice(0, 8)}...${address.slice(-6)}`}
+          <span className={`w-2 h-2 rounded-full ${isPreprod ? "bg-green-400" : "bg-yellow-400"}`} />
+          {live && <span>🟢 {roleLabel}</span>}
+          {connectedAddress ? (
+            <span className="font-mono">{shortAddress(connectedAddress, 12, 4)}</span>
+          ) : (
+            !live && <span>Connected</span>
+          )}
         </button>
         {showDropdown && (
-          <div className="absolute right-0 top-full mt-2 w-72 card py-2 z-50">
-            <div className="px-3 py-2 text-xs text-[var(--muted-foreground)] font-mono break-all">
-              {address}
+          <div className="absolute right-0 top-full mt-2 w-80 card py-2 z-50">
+            <div className="px-3 pt-1 pb-2 text-xs text-[var(--muted-foreground)]">
+              {live ? `Demo Live · ${roleLabel} session` : `${walletName ?? "Wallet"} · ${network}`}
             </div>
-            {!isPreprod && (
-              <div className="px-3 py-2 mt-1 text-xs bg-yellow-500/10 border border-yellow-500/30 text-yellow-400 rounded">
-                ⚠️ Your wallet is not on Preprod network. Please switch to
-                Preprod in your wallet settings.
+
+            {connectedAddress ? (
+              <div className="px-3 pb-2">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--muted-foreground)] mb-1">
+                  Address (Bech32)
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-sm" title={connectedAddress}>
+                    {shortAddress(connectedAddress, 12, 4)}
+                  </span>
+                  <CopyButton value={connectedAddress} label="address" />
+                </div>
+              </div>
+            ) : (
+              <div className="px-3 pb-2 text-xs text-[var(--muted-foreground)]">Resolving session address…</div>
+            )}
+
+            {connectedPkh && (
+              <div className="px-3 pb-2">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--muted-foreground)] mb-1">
+                  Technical · Payment key hash (hex)
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs text-[var(--secondary-foreground)]" title={connectedPkh}>
+                    {connectedPkh.slice(0, 10)}…{connectedPkh.slice(-6)}
+                  </span>
+                  <CopyButton value={connectedPkh} label="PKH" />
+                </div>
+              </div>
+            )}
+
+            {!isPreprod && !live && (
+              <div className="px-3 py-2 mt-1 mx-3 text-xs bg-yellow-500/10 border border-yellow-500/30 text-yellow-400 rounded">
+                ⚠️ Your wallet is not on Preprod network. Please switch to Preprod in your wallet settings.
               </div>
             )}
             <hr className="border-[var(--border)] my-1" />
@@ -117,11 +209,8 @@ export function WalletConnect() {
   }
 
   return (
-    <div className="relative">
-      <button
-        onClick={() => setShowDropdown(!showDropdown)}
-        className="btn btn-primary"
-      >
+    <div className="relative" ref={rootRef}>
+      <button onClick={() => setShowDropdown(!showDropdown)} className="btn btn-primary">
         Connect Wallet
       </button>
       {showDropdown && (
@@ -166,18 +255,14 @@ export function WalletConnect() {
                   <span>{w.icon}</span>
                   {w.name}
                   {connecting === w.id && (
-                    <span className="ml-auto text-xs text-[var(--primary)]">
-                      Connecting...
-                    </span>
+                    <span className="ml-auto text-xs text-[var(--primary)]">Connecting...</span>
                   )}
                 </button>
               ))}
             </>
           ) : (
             <div className="px-3 py-3">
-              <div className="text-sm font-medium mb-2">
-                No Cardano wallet detected
-              </div>
+              <div className="text-sm font-medium mb-2">No Cardano wallet detected</div>
               <p className="text-xs text-[var(--muted-foreground)] mb-3">
                 Install a wallet extension to use this app:
               </p>
@@ -192,15 +277,13 @@ export function WalletConnect() {
                   >
                     <span>{w.icon}</span>
                     {w.name}
-                    <span className="ml-auto text-xs text-[var(--primary)]">
-                      Install ↗
-                    </span>
+                    <span className="ml-auto text-xs text-[var(--primary)]">Install ↗</span>
                   </a>
                 ))}
               </div>
               <p className="text-xs text-[var(--muted-foreground)] mt-3">
-                After installing, reload this page and make sure your wallet is
-                set to <strong>Preprod</strong> network.
+                After installing, reload this page and make sure your wallet is set to <strong>Preprod</strong>{" "}
+                network.
               </p>
             </div>
           )}

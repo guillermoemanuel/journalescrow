@@ -1,57 +1,29 @@
-import { useState, useRef, useEffect, createContext, useContext } from "react";
-import { LiveView, type LiveRole } from "./components/LiveView";
+import { useState } from "react";
+import { LiveView } from "./components/LiveView";
 import { CreateEscrow } from "./components/CreateEscrow";
 import { Dashboard } from "./components/Dashboard";
 import { WalletConnect } from "./components/WalletConnect";
 import { EscrowActions } from "./components/EscrowActions";
-
-// Wallet context type
-type WalletContextType = {
-  connected: boolean;
-  address: string | null;
-  networkId: number | null; // 0 = testnet/preprod, 1 = mainnet
-  connect: (walletId: string) => Promise<void>;
-  disconnect: () => void;
-  signTx: (tx: string, partialSign?: boolean) => Promise<string>;
-  submitTx: (tx: string) => Promise<string>;
-  getUtxos: () => Promise<string[]>;
-  getChangeAddress: () => Promise<string>;
-  live: LiveRole | null;
-  connectLive: (role: LiveRole) => void;
-};
-
-export const WalletContext = createContext<WalletContextType>({
-  connected: false,
-  address: null,
-  networkId: null,
-  connect: async () => {},
-  disconnect: () => {},
-  signTx: async () => "",
-  submitTx: async () => "",
-  getUtxos: async () => [],
-  getChangeAddress: async () => "",
-  live: null,
-  connectLive: () => {},
-});
+import { WalletProvider, useWallet } from "./context/WalletContext";
+import type { EscrowSummary } from "./lib/roles";
 
 type View = "home" | "create" | "dashboard";
 
 function AppContent() {
-  const { connected, address, signTx, submitTx, getUtxos, getChangeAddress, live, disconnect } =
-    useContext(WalletContext);
-  // Same shape the forms expect; backed by the real CIP-30 api.
+  const { connected, connectedAddress, signTx, signTxWitness, assembleTx, submitTx, getUtxos, getChangeAddress, live, disconnect } =
+    useWallet();
+  // Same shape the forms expect; backed by the real CIP-30 api. Addresses are Bech32.
   const wallet = {
-    getUsedAddresses: async () => [address!],
+    getUsedAddresses: async () => [connectedAddress!],
     signTx,
+    signTxWitness,
+    assembleTx,
     submitTx,
     getUtxos,
     getChangeAddress,
   };
   const [view, setView] = useState<View>("home");
-  const [selectedEscrow, setSelectedEscrow] = useState<{
-    txHash: string;
-    index: number;
-  } | null>(null);
+  const [selectedEscrow, setSelectedEscrow] = useState<EscrowSummary | null>(null);
 
   return (
     <div className="min-h-screen">
@@ -73,7 +45,10 @@ function AppContent() {
             {connected && !live && (
               <>
                 <button
-                  onClick={() => setView("dashboard")}
+                  onClick={() => {
+                    setView("dashboard");
+                    setSelectedEscrow(null);
+                  }}
                   className={`text-sm font-medium transition-colors ${
                     view === "dashboard"
                       ? "text-[var(--primary)]"
@@ -122,11 +97,7 @@ function AppContent() {
             wallet={wallet}
           />
         ) : (
-          <Dashboard
-            onSelectEscrow={(txHash, index) =>
-              setSelectedEscrow({ txHash, index })
-            }
-          />
+          <Dashboard onSelectEscrow={setSelectedEscrow} />
         )}
       </main>
 
@@ -215,144 +186,6 @@ function HomeView({
   );
 }
 
-function WalletProvider({ children }: { children: React.ReactNode }) {
-  const [connected, setConnected] = useState(false);
-  const [address, setAddress] = useState<string | null>(null);
-  const [networkId, setNetworkId] = useState<number | null>(null);
-  const apiRef = useRef<any>(null); // CIP-30 api returned by wallet.enable()
-  // Live sessions are per browser tab (sessionStorage), so two tabs = two actors.
-  const [live, setLive] = useState<LiveRole | null>(() => {
-    const fromUrl = new URLSearchParams(window.location.search).get("live");
-    const stored = sessionStorage.getItem("journalescrow-live-role");
-    const r = fromUrl ?? stored;
-    return r === "initiator" || r === "beneficiary" ? r : null;
-  });
-
-  const connectLive = (role: LiveRole) => {
-    apiRef.current = null;
-    sessionStorage.setItem("journalescrow-live-role", role);
-    setLive(role);
-    setAddress(`live:${role}`);
-    setNetworkId(0);
-    setConnected(true);
-  };
-
-  // Auto-connect when the tab already has a live session (reload or ?live=role).
-  useEffect(() => {
-    if (live) connectLive(live);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const connect = async (walletId: string) => {
-    try {
-      const cardano = (window as any).cardano;
-      if (!cardano) {
-        throw new Error(
-          "No Cardano wallet detected. Please install a wallet extension first.",
-        );
-      }
-
-      const wallet = cardano[walletId];
-      if (!wallet) {
-        throw new Error(
-          `Wallet "${walletId}" not found. Please make sure it's installed and enabled.`,
-        );
-      }
-
-      // Check if wallet is ready (some wallets have isReady)
-      if (typeof wallet.isReady === "function" && !wallet.isReady()) {
-        throw new Error(
-          `${walletId} is not ready. Please unlock the wallet extension first.`,
-        );
-      }
-
-      // Enable the wallet (CIP-30) - this prompts user to allow connection
-      const api = await wallet.enable();
-
-      // Get used addresses
-      const addresses = await api.getUsedAddresses();
-      if (!addresses || addresses.length === 0) {
-        // Wallet is connected but empty - user needs to create/restore account
-        throw new WalletEmptyError(walletId);
-      }
-
-      // Get network id (CIP-30)
-      let netId: number | null = null;
-      try {
-        netId = await api.getNetworkId();
-      } catch (e) {
-        console.warn("Could not detect network id:", e);
-      }
-
-      apiRef.current = api;
-      setAddress(addresses[0]);
-      setNetworkId(netId);
-      setConnected(true);
-    } catch (err) {
-      console.error("Failed to connect:", err);
-      throw err;
-    }
-  };
-
-  const disconnect = () => {
-    apiRef.current = null;
-    sessionStorage.removeItem("journalescrow-live-role");
-    setLive(null);
-    setConnected(false);
-    setAddress(null);
-    setNetworkId(null);
-  };
-
-  // CIP-30 signTx returns only the witness set, so the BFF merges it into the
-  // unsigned tx and we hand back a complete, submittable transaction.
-  const signTx = async (tx: string, partialSign = true) => {
-    if (!apiRef.current) throw new Error("Wallet not connected");
-    const witnessSet = await apiRef.current.signTx(tx, partialSign);
-    const res = await fetch("/api/tx/assemble", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tx, witnessSet }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Failed to assemble signed transaction");
-    return data.tx as string;
-  };
-
-  // The wallet's own UTxOs (CBOR hex) and change address: what pays for the tx.
-  const getUtxos = async (): Promise<string[]> => {
-    if (!apiRef.current) throw new Error("Wallet not connected");
-    return (await apiRef.current.getUtxos()) ?? [];
-  };
-
-  const getChangeAddress = async (): Promise<string> => {
-    if (!apiRef.current) throw new Error("Wallet not connected");
-    return apiRef.current.getChangeAddress();
-  };
-
-  const submitTx = async (tx: string) => {
-    if (!apiRef.current) throw new Error("Wallet not connected");
-    return apiRef.current.submitTx(tx);
-  };
-
-  return (
-    <WalletContext.Provider
-      value={{ connected, address, networkId, connect, disconnect, signTx, submitTx, getUtxos, getChangeAddress, live, connectLive }}
-    >
-      {children}
-    </WalletContext.Provider>
-  );
-}
-
-// Custom error for empty wallet - can be caught and handled specially
-export class WalletEmptyError extends Error {
-  walletId: string;
-  constructor(walletId: string) {
-    super(`No accounts found in ${walletId}. Please create or restore a wallet first.`);
-    this.name = "WalletEmptyError";
-    this.walletId = walletId;
-  }
-}
-
 export default function App() {
   return (
     <WalletProvider>
@@ -360,3 +193,5 @@ export default function App() {
     </WalletProvider>
   );
 }
+
+export { WalletEmptyError } from "./context/WalletContext";
