@@ -203,7 +203,7 @@
 | **`.env.example`** | ✅ Verified | Root + off-chain templates complete (network, chain keys, LIVE_MODE, mnemonics) |
 | **Git** | ✅ Pushed | `f6b6ef1` on `main` → `https://github.com/guillermoemanuel/journalescrow` |
 | **Deploy configs** | ✅ Prepared | `render.yaml` (BFF, aiken-in-build, secrets sync:false) + `vercel.json` (frontend, /api rewrites); awaiting user's manual deploy |
-| **Pitch PDF** | ⬜ Not started | Business model + profitability |
+| **Pitch PDF** | 👤 User-owned | 8 slides + 3-min demo video, business model + profitability (due 15 Dec 18:00 UTC) — user builds it in their own tooling |
 | **README** | ✅ Updated | Addresses, verified txs, commands, `.env.example`, two-party cancel flow |
 
 ---
@@ -225,8 +225,8 @@
 
 1. ~~**`.env.example` verification**~~ ✅ — root + off-chain templates confirmed complete.
 2. **Deploy (manual, configs ready)** — user: Render Blueprint (set `MNEMONIC`, `BENEFICIARY_MNEMONIC`, `DEMETER_API_KEY`) → paste Render URL into `vercel.json` `destination` → Vercel import. **Required for submission (13 Dec 18:00 UTC).**
-3. **Pitch** — 8-slide deck + 3-min demo video showing profitability (due 15 Dec 18:00 UTC).
-4. **Submission** — final commit SHA (update here after the last push) + repo URL + hosted frontend before **13 Dec 18:00 UTC**.
+3. **Pitch** (👤 user-owned) — 8-slide deck + 3-min demo video showing profitability (due 15 Dec 18:00 UTC).
+4. **Submission** — final commit SHA (run `git rev-parse HEAD` **after** the last commit — pitch PDF / vercel.json URL edits) + repo URL + hosted frontend before **13 Dec 18:00 UTC**.
 5. **Live e2e (optional)** — two Lace accounts on Preprod: request cancel from A, badge + approve from B (needs a 2nd CIP-30 account funded from the faucet).
 
 ---
