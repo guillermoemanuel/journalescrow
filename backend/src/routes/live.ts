@@ -33,6 +33,7 @@ type JournalEvent = {
 
 type Live = {
   network: string;
+  networkId: number;
   provider: any;
   contract: any;
   wallets: Record<Role, any>;
@@ -141,14 +142,17 @@ async function init(): Promise<Live> {
     initiator: deserializeAddress(baseAddr.initiator).pubKeyHash,
     beneficiary: deserializeAddress(baseAddr.beneficiary).pubKeyHash,
   };
-  // The contract pays release/refund outputs to the ENTERPRISE address of the key.
+  // Option B: Release/Refund/Cancel pay the party's FULL base address (stake
+  // included) — the same address the wallet displays — not a derived
+  // payment-only (enterprise) form.
   const payoutAddr = {
-    initiator: serializeAddressObj(pubKeyAddress(hashes.initiator), env.networkId),
-    beneficiary: serializeAddressObj(pubKeyAddress(hashes.beneficiary), env.networkId),
+    initiator: baseAddr.initiator,
+    beneficiary: baseAddr.beneficiary,
   };
 
   return {
     network: env.network,
+    networkId: env.networkId,
     provider,
     contract,
     wallets: { initiator: wallet, beneficiary: benWallet },
@@ -218,11 +222,9 @@ export async function liveRoutes(app: FastifyInstance) {
   app.get("/status", async (_req, reply) =>
     guard(reply, async () => {
       const live = await getLive();
-      const [iBase, iPay, bBase, bPay, sink, tip] = await Promise.all([
+      const [iBase, bBase, sink, tip] = await Promise.all([
         balanceAt(live, live.baseAddr.initiator),
-        balanceAt(live, live.payoutAddr.initiator),
         balanceAt(live, live.baseAddr.beneficiary),
-        balanceAt(live, live.payoutAddr.beneficiary),
         balanceAt(live, live.feeSink),
         tipTimeMs(live),
       ]);
@@ -234,8 +236,10 @@ export async function liveRoutes(app: FastifyInstance) {
         serverNowMs: Date.now(),
         escrowAddress: live.escrowAddress,
         actors: {
-          initiator: { address: live.baseAddr.initiator, payoutAddress: live.payoutAddr.initiator, walletAda: ada(iBase), payoutAda: ada(iPay) },
-          beneficiary: { address: live.baseAddr.beneficiary, payoutAddress: live.payoutAddr.beneficiary, walletAda: ada(bBase), payoutAda: ada(bPay) },
+          // Option B: escrows pay to the wallet's own (base) address, so
+          // `payoutAddress === address` — the funds land where the wallet looks.
+          initiator: { address: live.baseAddr.initiator, payoutAddress: live.payoutAddr.initiator, walletAda: ada(iBase) },
+          beneficiary: { address: live.baseAddr.beneficiary, payoutAddress: live.payoutAddr.beneficiary, walletAda: ada(bBase) },
           feeSink: { address: live.feeSink, walletAda: ada(sink) },
         },
       };
@@ -323,9 +327,25 @@ export async function liveRoutes(app: FastifyInstance) {
       }
       // Anchor the deadline to the Preprod tip, not this machine's clock (they drift apart).
       const deadlineMs = BigInt((await tipTimeMs(live)) + Math.round(secs * 1000));
+      // Payout addresses (full base addresses, Option B). The beneficiary's
+      // payout is the address it was given (or the demo beneficiary wallet).
+      let beneficiaryPayout: string;
+      if (!benRaw) {
+        beneficiaryPayout = live.baseAddr.beneficiary;
+      } else if (/^[0-9a-f]{56}$/i.test(benRaw)) {
+        const { pubKeyAddress, serializeAddressObj } = await import("@meshsdk/core");
+        beneficiaryPayout = serializeAddressObj(
+          pubKeyAddress(benRaw.toLowerCase()),
+          live.networkId,
+        );
+      } else {
+        beneficiaryPayout = benRaw;
+      }
       const built = await live.contract.createEscrow({
         initiator: { kind: "key", hash: live.hashes.initiator },
         beneficiary: benCredential,
+        initiatorPayout: live.baseAddr.initiator,
+        beneficiaryPayout,
         deadlineMs,
         feeBps: BigInt(feeBps ?? 25),
         journalRef: (journalRef || "journal-escrow").toString(),

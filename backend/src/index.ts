@@ -91,7 +91,7 @@ async function main() {
 // Fetch escrow states from Blockfrost
 async function fetchEscrowStates() {
   const SCRIPT_ADDRESS =
-    "addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd";
+    "addr_test1wq6hs5fehvhpdy3xpykc79p427rlhlgw2pc6x70lp5f86rqt7t8qw";
   const API_BASE = "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0";
   const PROJECT_ID = process.env.BLOCKFROST_API_KEY || "blockfrost1jpafye57utwfwytdsed";
 

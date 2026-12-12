@@ -2,6 +2,7 @@ import {
   applyParamsToScript,
   type Asset,
   BuiltTx,
+  deserializeAddress,
   deserializeDatum,
   type IFetcher,
   type ISubmitter,
@@ -50,6 +51,10 @@ export type { Credential, ScriptAuthorizer };
 export type EscrowTerms = {
   initiator: Credential;
   beneficiary: Credential;
+  /** Full base address (stake included) where Refund/Cancel pays the initiator. */
+  initiatorPayout: string;
+  /** Full base address (stake included) where Release pays the beneficiary. */
+  beneficiaryPayout: string;
   deadlineMs: bigint;
   feeBps: bigint;
   journalRef: string;
@@ -67,6 +72,8 @@ export type EscrowContractInput = {
 export interface CreateEscrowParams {
   initiator: Credential;
   beneficiary: Credential;
+  initiatorPayout: string;
+  beneficiaryPayout: string;
   deadlineMs: bigint;
   feeBps: bigint;
   journalRef: string;
@@ -112,6 +119,8 @@ export function termsDatum(terms: EscrowTerms) {
   return mConStr0([
     credentialToData(terms.initiator),
     credentialToData(terms.beneficiary),
+    addressToData(terms.initiatorPayout),
+    addressToData(terms.beneficiaryPayout),
     terms.deadlineMs,
     terms.feeBps,
     stringToHex(terms.journalRef),
@@ -166,22 +175,72 @@ function parseIntField(node: unknown, fieldName: string): bigint {
   return BigInt(raw);
 }
 
+/** Reconstruct a bech32 address from its Aiken `Address` Plutus Data.
+ *
+ * Shape (mirrors `addressToData`): `Constr 0 [payment, stake]` where
+ * `payment` is a `Credential` (`Constr 0 [hash]` key / `Constr 1 [hash]` script)
+ * and `stake` is `Option<Referenced<Credential>>` — `Constr 1 []` for None, or
+ * `Constr 0 [ Inline(cred) ]` where `Inline(cred)` is `Constr 0 [ cred ]`.
+ * The network id is not part of the Plutus data, so it must be supplied.
+ */
+function dataToAddress(node: unknown, networkId: number): string {
+  if (!node || typeof node !== "object") {
+    throw new Error("Address datum is missing or invalid");
+  }
+  const obj = node as PlutusDataNode;
+  if (
+    Number(obj.constructor) !== 0 ||
+    !Array.isArray(obj.fields) ||
+    obj.fields.length !== 2
+  ) {
+    throw new Error(`Malformed address datum: ${JSON.stringify(obj)}`);
+  }
+  const [payNode, stakeNode] = obj.fields as [PlutusDataNode, PlutusDataNode];
+
+  const payConstr = Number(payNode.constructor);
+  const payHash = (payNode.fields?.[0] as PlutusDataNode | undefined)?.bytes;
+  if (typeof payHash !== "string" || (payConstr !== 0 && payConstr !== 1)) {
+    throw new Error(`Malformed payment credential: ${JSON.stringify(payNode)}`);
+  }
+  const payIsScript = payConstr === 1;
+
+  let stakeHash: string | undefined;
+  let stakeIsScript = false;
+  if (Number(stakeNode.constructor) !== 1) {
+    const inline = stakeNode.fields?.[0] as PlutusDataNode | undefined;
+    const cred = inline?.fields?.[0] as PlutusDataNode | undefined;
+    const credConstr = Number(cred?.constructor);
+    const hash = (cred?.fields?.[0] as PlutusDataNode | undefined)?.bytes;
+    if (typeof hash !== "string" || (credConstr !== 0 && credConstr !== 1)) {
+      throw new Error(`Malformed stake credential: ${JSON.stringify(stakeNode)}`);
+    }
+    stakeHash = hash;
+    stakeIsScript = credConstr === 1;
+  }
+
+  const addrObj = payIsScript
+    ? scriptAddress(payHash, stakeHash, stakeIsScript)
+    : pubKeyAddress(payHash, stakeHash, stakeIsScript);
+  return serializeAddressObj(addrObj, networkId);
+}
+
 /** Decode an inline `Terms` datum CBOR hex string into typed `EscrowTerms`. */
-export function parseEscrowTerms(plutusData: string): EscrowTerms {
+export function parseEscrowTerms(plutusData: string, networkId = 0): EscrowTerms {
   const root = deserializeDatum(plutusData) as PlutusDataNode | null;
   if (
     !root ||
     Number(root.constructor) !== 0 ||
     !Array.isArray(root.fields) ||
-    root.fields.length !== 5
+    root.fields.length !== 7
   ) {
     const count = Array.isArray(root?.fields) ? root.fields.length : 0;
     throw new Error(
-      `Malformed terms datum: expected Constr 0 with 5 fields, got Constr ${String(root?.constructor)} with ${count} fields`,
+      `Malformed terms datum: expected Constr 0 with 7 fields, got Constr ${String(root?.constructor)} with ${count} fields`,
     );
   }
 
-  const [initRaw, benRaw, deadlineRaw, feeRaw, refRaw] = root.fields;
+  const [initRaw, benRaw, initPayoutRaw, benPayoutRaw, deadlineRaw, feeRaw, refRaw] =
+    root.fields;
   const refBytes = (refRaw as PlutusDataNode | undefined)?.bytes;
   if (typeof refBytes !== "string") {
     throw new Error("Malformed terms datum: journalRef is not a byte string");
@@ -190,10 +249,33 @@ export function parseEscrowTerms(plutusData: string): EscrowTerms {
   return {
     initiator: parseCredential(initRaw, "initiator"),
     beneficiary: parseCredential(benRaw, "beneficiary"),
+    initiatorPayout: dataToAddress(initPayoutRaw, networkId),
+    beneficiaryPayout: dataToAddress(benPayoutRaw, networkId),
     deadlineMs: parseIntField(deadlineRaw, "deadlineMs"),
     feeBps: parseIntField(feeRaw, "feeBps"),
     journalRef: hexToUtf8(refBytes),
   };
+}
+
+/** The payout address must be valid and its payment credential must equal the
+ * authorization credential, so Release/Refund/Cancel pay the party that signs
+ * (not some unrelated address). */
+function assertPayoutMatches(cred: Credential, payout: string, label: string): void {
+  let parsed;
+  try {
+    parsed = deserializeAddress(payout);
+  } catch {
+    throw new Error(`${label} payout address is not a valid Cardano address: ${payout}`);
+  }
+  const payHash = parsed.scriptHash || parsed.pubKeyHash;
+  if (!payHash) {
+    throw new Error(`${label} payout address has no payment credential: ${payout}`);
+  }
+  if (payHash.toLowerCase() !== cred.hash.toLowerCase()) {
+    throw new Error(
+      `${label} payout address (${payout}) does not match its credential (${cred.hash})`,
+    );
+  }
 }
 
 function validateCreateParams(params: CreateEscrowParams): void {
@@ -215,6 +297,8 @@ function validateCreateParams(params: CreateEscrowParams): void {
   ) {
     throw new Error("initiator and beneficiary credentials must be distinct");
   }
+  assertPayoutMatches(params.initiator, params.initiatorPayout, "initiator");
+  assertPayoutMatches(params.beneficiary, params.beneficiaryPayout, "beneficiary");
   if (params.value.lovelace === undefined || params.value.lovelace <= 0n) {
     throw new Error("Escrow value must include positive lovelace");
   }
@@ -280,6 +364,8 @@ export class EscrowContract {
             data: termsDatum({
               initiator: params.initiator,
               beneficiary: params.beneficiary,
+              initiatorPayout: params.initiatorPayout,
+              beneficiaryPayout: params.beneficiaryPayout,
               deadlineMs: params.deadlineMs,
               feeBps: params.feeBps,
               journalRef: params.journalRef,
@@ -305,7 +391,7 @@ export class EscrowContract {
     if (!escrowUtxo.output.plutusData) {
       throw new Error("Escrow UTxO does not contain an inline datum");
     }
-    return parseEscrowTerms(escrowUtxo.output.plutusData);
+    return parseEscrowTerms(escrowUtxo.output.plutusData, this.networkId);
   }
 
   // T2 - RELEASE
@@ -329,7 +415,7 @@ export class EscrowContract {
         label: "escrow",
       }),
       output({
-        address: this.payoutAddress(terms.beneficiary),
+        address: terms.beneficiaryPayout,
         value: toValue(net),
         label: "beneficiary",
       }),
@@ -395,7 +481,7 @@ export class EscrowContract {
           label: "escrow",
         }),
         output({
-          address: this.payoutAddress(terms.initiator),
+          address: terms.initiatorPayout,
           value: toValue(escrowUtxo.output.amount),
           label: "initiator",
         }),
@@ -421,7 +507,7 @@ export class EscrowContract {
           label: "escrow",
         }),
         output({
-          address: this.payoutAddress(terms.initiator),
+          address: terms.initiatorPayout,
           value: toValue(escrowUtxo.output.amount),
           label: "initiator",
         }),
@@ -431,14 +517,6 @@ export class EscrowContract {
       { payer: this.wallet },
     );
   };
-
-  private payoutAddress(cred: Credential): string {
-    const addrObj =
-      cred.kind === "script"
-        ? scriptAddress(cred.hash)
-        : pubKeyAddress(cred.hash);
-    return serializeAddressObj(addrObj, this.networkId);
-  }
 }
 
 // Convert a Blockfrost-style asset list into a Mesh `Value` object.

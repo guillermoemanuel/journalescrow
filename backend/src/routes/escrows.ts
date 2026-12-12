@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SCRIPT_ADDRESS =
-  "addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd";
+  "addr_test1wq6hs5fehvhpdy3xpykc79p427rlhlgw2pc6x70lp5f86rqt7t8qw";
 const API_BASE = "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0";
 
 const FEE_SINK_ADDRESS =
@@ -109,6 +109,8 @@ export async function escrowRoutes(app: FastifyInstance) {
           blockTime: utxo.block_time,
           initiatorHash: terms?.initiator.hash ?? null,
           beneficiaryHash: terms?.beneficiary.hash ?? null,
+          initiatorPayout: terms?.initiatorPayout ?? null,
+          beneficiaryPayout: terms?.beneficiaryPayout ?? null,
           deadlineMs: terms ? Number(terms.deadlineMs) : null,
           feeBps: terms ? Number(terms.feeBps) : null,
           journalRef: terms?.journalRef ?? null,
@@ -281,6 +283,11 @@ export async function escrowRoutes(app: FastifyInstance) {
       const built = await contract.createEscrow({
         initiator: { kind: "key", hash: initiatorAddr.pubKeyHash },
         beneficiary: { kind: "key", hash: beneficiaryAddr.pubKeyHash },
+        // Full (base) addresses: Release/Refund/Cancel pay these, so funds land
+        // in the wallet the user actually sees instead of a derived
+        // payment-only address.
+        initiatorPayout: initiatorBech32,
+        beneficiaryPayout: beneficiaryBech32,
         deadlineMs,
         feeBps: BigInt(feeBps ?? 0),
         journalRef: journalRef || "journal-escrow",

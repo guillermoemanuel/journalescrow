@@ -14,6 +14,8 @@ type ApiEscrow = {
   lovelace: string;
   initiatorHash: string | null;
   beneficiaryHash: string | null;
+  initiatorPayout: string | null;
+  beneficiaryPayout: string | null;
   deadlineMs: number | null;
   feeBps: number | null;
   journalRef: string | null;
@@ -53,6 +55,8 @@ export function Dashboard({ onSelectEscrow }: DashboardProps) {
         journalRef: e.journalRef,
         initiatorHash: e.initiatorHash,
         beneficiaryHash: e.beneficiaryHash,
+        initiatorPayout: e.initiatorPayout,
+        beneficiaryPayout: e.beneficiaryPayout,
       }));
       setEscrows(parsed);
     } catch (err: any) {
@@ -142,8 +146,10 @@ export function Dashboard({ onSelectEscrow }: DashboardProps) {
             const waitingOther = !!requestedBy && mineHashes.has(requestedBy.toLowerCase());
             const canApprove = !!requestedBy && !waitingOther && role !== "observer";
             const net = networkId ?? 0;
-            const ini = enterpriseAddressFromKeyHash(escrow.initiatorHash, net);
-            const ben = enterpriseAddressFromKeyHash(escrow.beneficiaryHash, net);
+            // Prefer the on-chain payout address (full base address); fall back
+            // to the derived enterprise form for datums without it.
+            const ini = escrow.initiatorPayout ?? enterpriseAddressFromKeyHash(escrow.initiatorHash, net);
+            const ben = escrow.beneficiaryPayout ?? enterpriseAddressFromKeyHash(escrow.beneficiaryHash, net);
             return (
               <div
                 key={`${escrow.txHash}#${escrow.index}`}

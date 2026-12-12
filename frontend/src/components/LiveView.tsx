@@ -160,10 +160,10 @@ export function LiveView({ role, onExit }: { role: LiveRole; onExit: () => void 
               </div>
               <p className="text-2xl font-bold">{fmt(a.walletAda)} <span className="text-sm font-normal">tADA</span></p>
               <p className="text-xs text-[var(--muted-foreground)]">wallet balance</p>
-              <p className="text-sm mt-2">
-                {fmt(a.payoutAda ?? 0)} tADA <span className="text-xs text-[var(--muted-foreground)]">received from escrows</span>
+              <p className="text-xs text-[var(--muted-foreground)] mt-1">
+                escrows pay to this address ✓
               </p>
-              <p className="text-xs font-mono text-[var(--muted-foreground)] mt-2 break-all">{short(a.address, 14, 8)}</p>
+              <p className="text-xs font-mono text-[var(--muted-foreground)] mt-2 break-all">{short(a.payoutAddress ?? a.address, 14, 8)}</p>
             </div>
           );
         })}

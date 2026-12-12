@@ -1,4 +1,9 @@
-import { deserializeAddress, MeshWallet } from "@meshsdk/core";
+import {
+  deserializeAddress,
+  MeshWallet,
+  pubKeyAddress,
+  serializeAddressObj,
+} from "@meshsdk/core";
 import {
   type Credential,
   getBundledValidators,
@@ -66,16 +71,23 @@ async function create(
   const changeAddr = await wallet.getChangeAddress();
   const { pubKeyHash } = deserializeAddress(changeAddr);
   const initiator: Credential = { kind: "key", hash: pubKeyHash };
+  // Full payout address for the initiator (the wallet's own base address).
+  const initiatorPayout = changeAddr;
 
   // Parse beneficiary (bech32 address or 56-char hex key hash)
   let benCredential: Credential;
+  let beneficiaryPayout: string;
   if (beneficiary.startsWith("addr_test1") || beneficiary.startsWith("addr1")) {
     const { pubKeyHash: benHash, scriptHash } = deserializeAddress(beneficiary);
     benCredential = scriptHash
       ? { kind: "script", hash: scriptHash }
       : { kind: "key", hash: benHash };
+    // Use the full address as given (stake included).
+    beneficiaryPayout = beneficiary;
   } else if (/^[0-9a-f]{56}$/i.test(beneficiary)) {
     benCredential = { kind: "key", hash: beneficiary };
+    // Only a key hash was provided: fall back to the payment-only form.
+    beneficiaryPayout = serializeAddressObj(pubKeyAddress(beneficiary), 0);
   } else {
     throw new Error(
       "Invalid beneficiary: must be bech32 address or 56-char hex key hash",
@@ -97,6 +109,8 @@ async function create(
   const built = await contract.createEscrow({
     initiator,
     beneficiary: benCredential,
+    initiatorPayout,
+    beneficiaryPayout,
     deadlineMs,
     feeBps: 25n,
     journalRef,

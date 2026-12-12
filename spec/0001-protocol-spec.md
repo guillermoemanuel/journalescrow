@@ -54,13 +54,21 @@ Inline datum `Terms`:
 
 ```
 Terms {
-  initiator   : Credential,       # pluggable CL credential (key or script)
-  beneficiary : Credential,       # pluggable CL credential (key or script)
-  deadline_ms : Int,             # refund time-lock in POSIX ms; 0 disables Refund
-  feeBps      : Int,             # protocol fee in basis points, domain 0..=10000
-  journalRef  : ByteArray        # off-chain traceability tag, size <= 32 bytes
+  initiator          : Credential,   # pluggable CL credential (key or script)
+  beneficiary        : Credential,   # pluggable CL credential (key or script)
+  initiator_payout   : Address,      # full base address paid on Refund/Cancel
+  beneficiary_payout : Address,      # full base address paid on Release
+  deadline_ms        : Int,          # refund time-lock in POSIX ms; 0 disables Refund
+  feeBps             : Int,          # protocol fee in basis points, domain 0..=10000
+  journalRef         : ByteArray     # off-chain traceability tag, size <= 32 bytes
 }
 ```
+
+> The `*_payout` fields are **full base addresses** (payment + stake
+> credentials), not derived from the `Credential` hashes: the value must land in
+> the wallet address the user actually displays, not in a payment-only
+> (enterprise) form of the same key. Their payment credential must equal the
+> corresponding `Credential` (enforced off-chain at create time).
 
 > SPIKE-001 finding: credentials use the ContractsLibrary `Credential`
 > (`VerificationKey | Script`), so the protocol composes with plain keys,
@@ -84,17 +92,20 @@ Cancel    # con 2
 - **VR-1 (Release).** The transaction must:
   - carry the `escrow.spend` redeemer with constructor `Release`;
   - have `initiator` among the redeemer's required signers;
-  - produce an output of the *net value* to the beneficiary address
-    (`net = value − fee`, per-asset `fee = floor(value * feeBps / 10000)`),
-    and an output of exactly `fee` to `feeSink`.
+  - produce outputs to `beneficiary_payout` holding **at least** the *net value*
+    (`net = value − fee`, per-asset `fee = floor(value * feeBps / 10000)`) and to
+    `feeSink` holding **at least** `fee` (coverage, not exact equality: the
+    payer's change may merge into a payout output when it sits on the same
+    address, and a sub-min-ADA fee output may be topped up).
   - The beneficiary does **not** sign Release; the initiator approves delivery.
 - **VR-2 (Refund).** Only if `deadline_ms > 0` and the transaction's
   `validity_range` is entirely after `deadline_ms` (Plutus-v3 interval: the tx
-  cannot be submitted before the deadline). No witness requirement. The full
-  value is produced as an output to the initiator address.
+  cannot be submitted before the deadline). No witness requirement. Outputs to
+  `initiator_payout` must cover the full escrow value (the payer's change output
+  may sit on that same address).
 - **VR-3 (Cancel).** The redeemer's required signers must contain **both**
-  `initiator` and `beneficiary`. The full value is produced as an output to the
-  initiator address.
+  `initiator` and `beneficiary`. Outputs to `initiator_payout` must cover the
+  full escrow value.
 - **VR-4 (Termination).** No transaction may produce a new output at the
   `escrow` script address (a terminal branch never re-locks).
 - **VR-5 (No minting/burning).** Transactions spending the escrow UTxO must not
@@ -119,7 +130,7 @@ Off-chain pre-validation (builder enforces): `feeBps in 0..=10000`,
 |---|---|
 | Inputs | The escrow UTxO. |
 | Redeemer | `Release`. |
-| Outputs | `net` to beneficiary address + `fee` to `feeSink`. |
+| Outputs | `net` to `beneficiary_payout` + `fee` to `feeSink`. |
 | Signers | Initiator. |
 
 ### T3 — Refund
@@ -128,7 +139,7 @@ Off-chain pre-validation (builder enforces): `feeBps in 0..=10000`,
 |---|---|
 | Inputs | The escrow UTxO. |
 | Redeemer | `Refund`, with `validFrom = deadline_ms` (tx validity window starts at the deadline). |
-| Outputs | Full value to initiator address. |
+| Outputs | Full value to `initiator_payout`. |
 | Signers | (any party or the protocol may submit; no witness required.) |
 
 ### T4 — Cancel
@@ -137,7 +148,7 @@ Off-chain pre-validation (builder enforces): `feeBps in 0..=10000`,
 |---|---|
 | Inputs | The escrow UTxO. |
 | Redeemer | `Cancel`. |
-| Outputs | Full value to initiator address. |
+| Outputs | Full value to `initiator_payout`. |
 | Signers | Initiator **and** beneficiary. |
 
 ## 4. Functional requirements (EARS)
@@ -145,9 +156,9 @@ Off-chain pre-validation (builder enforces): `feeBps in 0..=10000`,
 | ID | Requirement |
 |---|---|
 | **FR-1** | When the initiator requests an escrow creation with terms `T` and value `V`, the system shall build a transaction producing one UTxO at the `escrow` script address holding `V` with inline datum `T`, and reject (off-chain) terms outside §2.2 domains. |
-| **FR-2** | When the initiator requests a release of escrow `E`, the system shall build a transaction with redeemer `Release`, a net-value output to the beneficiary and an exact-fee output to the `feeSink`, signed by the initiator. |
-| **FR-3** | When a refund is requested for escrow `E` with `deadline_ms > 0`, the system shall build a transaction with redeemer `Refund` and `validFrom = deadline_ms`, producing the full value to the initiator. |
-| **FR-4** | When both parties request cancellation of escrow `E`, the system shall build a transaction with redeemer `Cancel` carrying both signatures, producing the full value to the initiator. |
+| **FR-2** | When the initiator requests a release of escrow `E`, the system shall build a transaction with redeemer `Release`, a net-value output to `beneficiary_payout` and a fee output covering the fee to the `feeSink`, signed by the initiator. |
+| **FR-3** | When a refund is requested for escrow `E` with `deadline_ms > 0`, the system shall build a transaction with redeemer `Refund` and `validFrom = deadline_ms`, producing the full value to `initiator_payout`. |
+| **FR-4** | When both parties request cancellation of escrow `E`, the system shall build a transaction with redeemer `Cancel` carrying both signatures, producing the full value to `initiator_payout`. |
 | **FR-5** | While the BFF is running, it shall poll the preprod provider (Blockfrost/Koios-compatible, key from `.env`) for UTxOs at the `escrow` script address and for the spend transactions of known escrows, and shall emit one **journal entry** per transition: `{ escrowId, action, slot, txHash, value, fee, initiator, beneficiary }`, where `escrowId = createTxHash:outputIndex`. |
 | **FR-6** | The BFF shall serve journal entries and escrow states over REST (`GET /api/escrows`, `GET /api/escrows/:id`, `GET /api/journal`) and push new entries over a WebSocket channel (`ws /journal`). |
 | **FR-7** | While the dashboard is open, it shall display, per escrow: current state (Locked / Released / Refunded / Cancelled / Expired), the value timeline, fee, parties, slots, and a link to the transaction on a Cardano explorer. |

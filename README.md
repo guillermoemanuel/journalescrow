@@ -54,24 +54,32 @@ npx tsx src/cli.ts cancel <createTxHash>
 
 ## Preprod Deployment
 
-- **Script address**: `addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd`
-- **Parameterized script hash**: `b94d1478b282f2fa8744de611f77e894dee93118cc31711342059de8`
-- **Blueprint validator hash (unparameterized)**: `68baa860d19e5e36e085c02c6e5c2d656431c45c5331e497754a1970`
+- **Script address**: `addr_test1wq6hs5fehvhpdy3xpykc79p427rlhlgw2pc6x70lp5f86rqt7t8qw`
+- **Parameterized script hash**: `35785139bb2e169226092d8f14355787fbfd0e5071a379ff0d127d0c`
+- **Blueprint validator hash (unparameterized)**: `e68854e46a8e339167799fdf5c816a454d1ce65ee6c97e6742323e8a`
 - **Network**: Preprod (network ID 0)
 - **Fee sink**: `addr_test1qzttdu6d96klw8xvme7ctwuv0jg7xns0vm35ksv4l722aupyayzk39uascqj78hynwh3ax5w8ch5n9062k0vpnj3dlpsjt6afz`
+- **Datum (7 fields)**: `initiator`, `beneficiary`, `initiator_payout`,
+  `beneficiary_payout`, `deadline_ms`, `fee_bps`, `journal_ref` — the payout
+  fields are full **base addresses** (stake included), so Release/Refund/Cancel
+  pay the wallet's displayed address instead of a derived payment-only
+  (enterprise) form.
 
 ### Verified Transactions (Preprod)
 
-Full lifecycle verified: **Create → Release**, **Create → Refund**, **Create → Cancel**.
+Full lifecycle verified on the 7-field datum: **Create → Release**,
+**Create → Refund**, **Create → Cancel**. Payouts land on the parties' base
+addresses (`addr_test1q…`), confirmed via Blockfrost output inspection.
 
 | Action | Tx Hash | Block |
 |--------|---------|-------|
-| Create (for Release) | `1fabf9090c5d6c1f980f340edddbaa06cad18f9c7e1ca8771ccd9c3f6c0e4d4c` | `5516587` |
-| Release | `5a65397b938bc6b94d6fcae64f621189eb9b90eeb691fce96286cedf7004ed20` | `5516593` |
-| Create (for Refund) | `36e36cea34e3c75770d91de6a2ec25721ac6f81eb7379ddc87434fa7d027afd7` | `5516595` |
-| Refund | `1ca16bbcc36e4e97efed6ac74db46a597788e9bd39ede819f52577f7dde6646c` | `5516607` |
-| Create (for Cancel) | `3687a6bc091afc5bc2f3ed81787beb5a9e78558d5fe3400948e75163cafc3e75` | `5516624` |
-| Cancel | `b974d87f8f634a9e714aebc0158912ca383cba190b2e660c110767b30e4b5805` | `5516660` |
+| Create (for Release) | `d2e9dec1952da7a38a75c6e93b173cc7ff7607aff7df734f6b113b20d1c9f8bd` | `5521688` |
+| Release | `104ccf9c619862b3da542effbc16eeca4756859ebd43b7e20ae2fe3ea30e9373` | `5521690` |
+| Create (for Refund) | `5dae448995c575e1b41b7c3d7b3aa805b9ab58d99d0a21444586253ab2203126` | `5521694` |
+| Refund | `bcdbde405c11afb14a8bb47b70db434854cc6a5fdfa7f153565c546886f56407` | `5521697` |
+| Create (for Cancel) | `e55a1a99a451527ccb8daacbc8f9cd4e515f591fb22284abbf17562f40e7fa86` | `5521705` |
+| Cancel (both signers) | `4c6b9892041ee5c0631eaacabc7d1888ccf97a5d98a59f00f42106424c7050d5` | `5521710` |
+| Active demo escrow | `6364ed7e75218afb70c2cc4d3e6c58acdcca870cdfaaf9a767dfa545aa808b57` | `5521715` |
 
 ## Two-Party Cancel (Real Wallets)
 

@@ -132,6 +132,8 @@ function brewWallet(provider: YaciProvider): MeshWallet {
       const create = await contract.createEscrow({
         initiator,
         beneficiary,
+        initiatorPayout: initAddr,
+        beneficiaryPayout: benAddr,
         deadlineMs: BigInt(Date.now() + 3_600_000),
         feeBps: 25n,
         journalRef: "devnet-release-1",

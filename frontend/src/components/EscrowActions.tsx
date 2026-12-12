@@ -60,8 +60,10 @@ export function EscrowActions({ escrow, onBack, wallet }: EscrowActionsProps) {
   }, [ownedKeyHashes, escrow, now]);
 
   const net = networkId ?? 0;
-  const initiatorAddr = enterpriseAddressFromKeyHash(escrow.initiatorHash, net);
-  const beneficiaryAddr = enterpriseAddressFromKeyHash(escrow.beneficiaryHash, net);
+  // Prefer the on-chain payout address (full base address — where the funds
+  // actually land); fall back to the derived enterprise form for old datums.
+  const initiatorAddr = escrow.initiatorPayout ?? enterpriseAddressFromKeyHash(escrow.initiatorHash, net);
+  const beneficiaryAddr = escrow.beneficiaryPayout ?? enterpriseAddressFromKeyHash(escrow.beneficiaryHash, net);
 
   const sameWallet = perms.isInitiator && perms.isBeneficiary;
   const myHash = perms.isInitiator ? escrow.initiatorHash : escrow.beneficiaryHash;

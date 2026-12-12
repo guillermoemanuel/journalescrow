@@ -132,6 +132,8 @@ describe("Journal Escrow off-chain", () => {
     const terms: EscrowTerms = {
       initiator: { kind: "key", hash: "aa".repeat(28) },
       beneficiary: { kind: "script", hash: "bb".repeat(28) },
+      initiatorPayout: "addr_test1vz42424242424242424242424242424242424242424242s7p3w6y",
+      beneficiaryPayout: "addr_test1wzamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwamhwcu07zy4",
       deadlineMs: 1796990580938n,
       feeBps: 25n,
       journalRef: "escrow-utf8-1",
@@ -153,12 +155,10 @@ describe("Journal Escrow off-chain", () => {
     ]);
 
     const feeSinkAddress = await feeSinkWallet.getChangeAddress();
-    const initHash = deserializeAddress(
-      await initiatorWallet.getChangeAddress(),
-    ).pubKeyHash;
-    const benHash = deserializeAddress(
-      await benWallet.getChangeAddress(),
-    ).pubKeyHash;
+    const initAddr = await initiatorWallet.getChangeAddress();
+    const benAddr = await benWallet.getChangeAddress();
+    const initHash = deserializeAddress(initAddr).pubKeyHash;
+    const benHash = deserializeAddress(benAddr).pubKeyHash;
 
     const contract = new EscrowContract({
       provider: chain,
@@ -170,6 +170,8 @@ describe("Journal Escrow off-chain", () => {
     const base = {
       initiator: { kind: "key", hash: initHash } as Credential,
       beneficiary: { kind: "key", hash: benHash } as Credential,
+      initiatorPayout: initAddr,
+      beneficiaryPayout: benAddr,
       deadlineMs: 1796990580938n,
       feeBps: 25n,
       journalRef: "ok",
@@ -252,6 +254,8 @@ describe("Journal Escrow off-chain", () => {
       const createBuilt = await contract.createEscrow({
         initiator,
         beneficiary,
+        initiatorPayout: initAddr,
+        beneficiaryPayout: benAddr,
         deadlineMs,
         feeBps: 25n,
         journalRef: "unit-eval-1",

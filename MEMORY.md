@@ -120,17 +120,61 @@
 - `just test` ✅ (10 on-chain + 2 off-chain; devnet skip on Windows)
 - CI-ready: `CARDANO_INIT_REQUIRE_DEVNET=1` will run live devnet on Linux
 
+### 2026-12-12 — Option B Symmetric: Full Base-Address Payouts
+- **Problem**: datum stored only PKHs; Release/Refund/Cancel derived a
+  payment-only (**enterprise**) address, so funds landed on `addr_test1v…`
+  while wallets display the base `addr_test1q…` — looked like "no deposit"
+  (same key, not lost).
+- **On-chain (`on-chain/validators/escrow.ak`)** — datum `Terms` now has
+  **7 fields**: added `initiator_payout: Address` + `beneficiary_payout: Address`
+  (full base address, stake included) after the two `Credential`s. Branches pay
+  `beneficiary_payout` (Release) / `initiator_payout` (Refund/Cancel).
+  - **Fixed**: value checks relaxed from `same_value` (exact) to `covers` (≥) in
+    all three branches — with Option B the payout address *is* the payer's change
+    address, so exact equality would reject a legitimate tx (change merges into
+    the payout output). Same coverage criterion the fee check already used.
+  - `addr_of` kept for tests only; new `success_release_base_payout` test covers
+    the stake-included (`with_delegation_key`) path. **21/21 tests**.
+- **Off-chain**: `EscrowTerms`/`CreateEscrowParams` gain `initiatorPayout` /
+  `beneficiaryPayout` (bech32); `termsDatum` serializes with `addressToData`;
+  new `dataToAddress` inverts it; `parseEscrowTerms(plutusData, networkId=0)`;
+  `assertPayoutMatches` (payout PKH must equal its credential) called from
+  `validateCreateParams`; `payoutAddress()` removed. **5/5 tests**.
+- **Backend**: `/api/escrows/create` passes the full bech32 initiator/
+  beneficiary addresses as payouts; `GET /api/escrows` exposes
+  `initiatorPayout`/`beneficiaryPayout`; `/live/create` pays to the session's
+  base address; `/live/status` `payoutAddress` now equals the wallet address.
+- **Frontend**: `EscrowSummary`/`ApiEscrow` carry the payout addresses;
+  Dashboard & EscrowActions display the real payout address (fallback to
+  enterprise form for old datums); LiveView card shows "escrows pay to this
+  address ✓".
+- **Redeploy (new script, datum incompatible with old escrows)**:
+  - **Script address**: `addr_test1wq6hs5fehvhpdy3xpykc79p427rlhlgw2pc6x70lp5f86rqt7t8qw`
+  - **Parameterized hash**: `35785139bb2e169226092d8f14355787fbfd0e5071a379ff0d127d0c`
+  - **Blueprint hash**: `e68854e46a8e339167799fdf5c816a454d1ce65ee6c97e6742323e8a`
+  - Helper: `backend/derive-script-addr.mjs` (blueprint → parameterized address).
+- **Verified live on Preprod** (outputs inspected via Blockfrost — all payouts
+  land on `addr_test1q…` base addresses):
+  - Create→Release `d2e9dec1…`/`104ccf9c…` (blocks 5521688/5521690); beneficiary
+    received **2.9925 tADA** (3 ADA − 0.25%) on its base address.
+  - Create→Refund `5dae4489…`/`bcdbde40…` (5521694/5521697); 3 ADA + change both
+    on the initiator's base address (`covers` fix holds in production).
+  - Create→Cancel `e55a1a99…`/`4c6b9892…` (5521705/5521710), dual signature.
+  - Active demo escrow `6364ed7e…` (5521715).
+  - **Note**: 7-field datum raised min-ADA to ~2.013 — create with ≥ 3 ADA.
+- **Tests**: `just build` + `just test` green (21 on-chain + 5 off-chain).
+
 ---
 
 ## Current Technical State
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| **On-chain validator** | ✅ Done | `escrow.ak` + 20 unit tests (hardened VR-4 + anti double-satisfaction) |
-| **Off-chain bindings** | ✅ Done | T1–T4 + CL `authorizationParts` + 5 unit tests (incl. Plutus V3 eval) |
+| **On-chain validator** | ✅ Done | `escrow.ak` + 21 unit tests (7-field datum with base-address payouts, VR-4 + anti double-satisfaction) |
+| **Off-chain bindings** | ✅ Done | T1–T4 + CL `authorizationParts` + payout addresses + 5 unit tests (incl. Plutus V3 eval) |
 | **Blueprint** | ✅ Synced | `blueprint/plutus.json` has 2 validators |
-| **Tests** | ✅ Green | 20 on-chain + 5 off-chain |
-| **Preprod deploy** | ✅ Verified | `addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd` (Create/Release/Refund/Cancel all verified) |
+| **Tests** | ✅ Green | 21 on-chain + 5 off-chain |
+| **Preprod deploy** | ✅ Verified | `addr_test1wq6hs5fehvhpdy3xpykc79p427rlhlgw2pc6x70lp5f86rqt7t8qw` (Create/Release/Refund/Cancel verified on 7-field datum; payouts land on base addresses) |
 | **Frontend** | ✅ Done | React 19 + Vite + Tailwind + shadcn/ui; CIP-30 + Live mirror mode + role-aware UI + Dashboard cancel badge |
 | **BFF (Fastify)** | ✅ Done | REST + WS journal; tx builders (create/release/refund/cancel), two-party cancel hand-off (persisted), `/live/*` demo mode |
 | **`just frontend`** | ✅ Done | Single-command dev (concurrent vite + tsx backend) |

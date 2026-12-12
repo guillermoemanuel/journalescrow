@@ -5,7 +5,7 @@ use aiken/interval.{Interval, IntervalBound, IntervalBoundType}
 use aiken/collection/dict
 use aiken/collection/list
 use aiken/primitive/bytearray
-use cardano/address.{Address, Credential, from_script, from_verification_key}
+use cardano/address.{Address, Credential, from_script, from_verification_key, with_delegation_key}
 use cardano/assets.{Assets, AssetName, PolicyId, from_asset, from_lovelace}
 use cardano/transaction.{
   Input,
@@ -25,6 +25,12 @@ pub type Terms {
   initiator: Credential,
   /// Who receives value on Release (pluggable: key or script credential).
   beneficiary: Credential,
+  /// Where the initiator is paid on Refund/Cancel. A full base address (stake
+  /// included) so the funds land in the wallet the user actually sees, not just
+  /// the payment-only (enterprise) form derived from the key hash.
+  initiator_payout: Address,
+  /// Where the beneficiary is paid on Release (full base address).
+  beneficiary_payout: Address,
   /// Refund deadline in POSIX milliseconds; 0 disables the Refund branch.
   deadline_ms: Int,
   /// Protocol fee in basis points (0..=10000).
@@ -102,17 +108,18 @@ validator escrow(fee_sink: Address) {
         // this transaction actually consumes — so the payer's change output can
         // never skew the denominator.
         let expected_fee = scale_by(escrow_value, terms.fee_bps)
-        let beneficiary_addr = addr_of(terms.beneficiary)
         // Prevent a single output from counting as both beneficiary and fee_sink
         // when a non-zero fee is owed.
-        expect fee_sink != beneficiary_addr || assets.is_zero(expected_fee)
+        expect fee_sink != terms.beneficiary_payout || assets.is_zero(expected_fee)
         // The fee sink must receive at least the computed fee. When the fee is
         // below the ledger's min-ADA floor the payer tops the output up, so we
         // check coverage rather than exact equality.
         let fee_ok = covers(total_to(outputs, fee_sink), expected_fee)
-        // The beneficiary receives exactly what is left: net = value - fee.
+        // The beneficiary receives what is left: net = value - fee. Coverage
+        // (>=) rather than equality: when the beneficiary also pays for the
+        // transaction its change output lands on the same payout address.
         let expected_net = assets.difference(escrow_value, expected_fee)
-        let net_ok = same_value(total_to(outputs, beneficiary_addr), expected_net)
+        let net_ok = covers(total_to(outputs, terms.beneficiary_payout), expected_net)
         auth_ok && fee_ok && net_ok
       }
 
@@ -127,11 +134,12 @@ validator escrow(fee_sink: Address) {
           } -> lower >= terms.deadline_ms
           _ -> False
         }
-        let initiator_addr = addr_of(terms.initiator)
-        // Everything the escrow held must land back on the initiator; a change
-        // output funding the transaction fee may sit alongside it.
-        let full_ok = same_value(
-          total_to(outputs, initiator_addr),
+        // Everything the escrow held must land back on the initiator's payout
+        // address. Coverage (>=) rather than equality: the payer's change
+        // output sits on that same base address when the initiator funds the
+        // transaction fee, and must not be mistaken for a short payment.
+        let full_ok = covers(
+          total_to(outputs, terms.initiator_payout),
           escrow_value,
         )
         deadline_ok && time_ok && full_ok
@@ -142,9 +150,8 @@ validator escrow(fee_sink: Address) {
       Cancel -> {
         let auth_init = is_authorized(terms.initiator, extra_signatories, withdrawals)
         let auth_ben = is_authorized(terms.beneficiary, extra_signatories, withdrawals)
-        let initiator_addr = addr_of(terms.initiator)
-        let full_ok = same_value(
-          total_to(outputs, initiator_addr),
+        let full_ok = covers(
+          total_to(outputs, terms.initiator_payout),
           escrow_value,
         )
         auth_init && auth_ben && full_ok
@@ -190,14 +197,6 @@ fn scale_by(value: Assets, bps: Int) -> Assets {
   )
 }
 
-/// Structural equality on `Assets` (zero-quantity entries are stripped by the
-/// stdlib, so both differences must be empty).
-fn same_value(left: Assets, right: Assets) -> Bool {
-  assets.is_zero(assets.difference(left, right)) && assets.is_zero(
-    assets.difference(right, left),
-  )
-}
-
 /// True when `have` holds at least `need` for every asset in `need`.
 fn covers(have: Assets, need: Assets) -> Bool {
   need
@@ -217,6 +216,7 @@ fn covers(have: Assets, need: Assets) -> Bool {
 
 const test_key_a = #"000000000000000000000000000000000000000000000001"
 const test_key_b = #"000000000000000000000000000000000000000000000002"
+const test_stake_key = #"000000000000000000000000000000000000000000000003"
 const test_script_hash = #"11111111111111111111111111111111111111111111111111111111"
 const test_auth_script = #"22222222222222222222222222222222222222222222222222222222"
 const test_fee_sink_key = #"000000000000000000000000000000000000000000000009"
@@ -238,9 +238,28 @@ fn mock_terms() -> Terms {
   Terms {
     initiator: Credential.VerificationKey(test_key_a),
     beneficiary: Credential.VerificationKey(test_key_b),
+    initiator_payout: payout_initiator(),
+    beneficiary_payout: payout_beneficiary(),
     deadline_ms: 1700000000000,
     fee_bps: 25, // 0.25%
     journal_ref: #"657363726f772d31",
+  }
+}
+
+// Payout addresses used by the mocked terms. These are the same enterprise
+// (payment-only) addresses the test outputs are built with, so `addr_of(...)` in
+// each test equals the datum's payout address and the value checks still hold.
+fn payout_initiator() -> Address {
+  Address {
+    payment_credential: Credential.VerificationKey(test_key_a),
+    stake_credential: None,
+  }
+}
+
+fn payout_beneficiary() -> Address {
+  Address {
+    payment_credential: Credential.VerificationKey(test_key_b),
+    stake_credential: None,
   }
 }
 
@@ -315,6 +334,36 @@ test success_release() {
 
   let tx = build_tx(outputs, [test_key_a], interval.after(0))
   escrow.spend(mock_fee_sink(), Some(mock_terms()), Release, dummy_out_ref, tx)
+}
+
+// The payout address carries a stake credential (base address). The net must
+// land on that exact base address, proving Option B: funds reach the wallet's
+// displayed (base) address, not just the payment-only form of the key.
+test success_release_base_payout() {
+  let total = 10_000_000
+  let fee = (total * 25) / 10000 // 25_000
+  let net = total - fee          // 9_975_000
+
+  let ben_base = with_delegation_key(from_verification_key(test_key_b), test_stake_key)
+  let terms = Terms { ..mock_terms(), beneficiary_payout: ben_base }
+
+  let outputs = [
+    Output {
+      address: ben_base,
+      value: from_lovelace(net),
+      datum: NoDatum,
+      reference_script: None,
+    },
+    Output {
+      address: mock_fee_sink(),
+      value: from_lovelace(fee),
+      datum: NoDatum,
+      reference_script: None,
+    },
+  ]
+
+  let tx = build_tx(outputs, [test_key_a], interval.after(0))
+  escrow.spend(mock_fee_sink(), Some(terms), Release, dummy_out_ref, tx)
 }
 
 test fail_release_wrong_signer() fail {

@@ -12,6 +12,9 @@ export type EscrowSummary = {
   /** PKH (56 hex) guardados en el datum. */
   initiatorHash: string | null;
   beneficiaryHash: string | null;
+  /** Dirección bech32 completa (base) donde se paga a cada parte (Option B). */
+  initiatorPayout: string | null;
+  beneficiaryPayout: string | null;
 };
 
 export type EscrowRole = "initiator" | "beneficiary" | "both" | "observer";
