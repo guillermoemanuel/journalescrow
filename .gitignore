@@ -44,3 +44,6 @@ off-chain/.env
 # OS
 .DS_Store
 Thumbs.db
+
+# Live demo journal
+backend/data/

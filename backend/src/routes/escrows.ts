@@ -1,8 +1,70 @@
 import type { FastifyInstance } from "fastify";
+import { Address, addVKeyWitnessSetToTransaction } from "@meshsdk/core-cst";
 
 const SCRIPT_ADDRESS =
   "addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd";
 const API_BASE = "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0";
+
+const FEE_SINK_ADDRESS =
+  "addr_test1qzttdu6d96klw8xvme7ctwuv0jg7xns0vm35ksv4l722aupyayzk39uascqj78hynwh3ax5w8ch5n9062k0vpnj3dlpsjt6afz";
+
+/**
+ * CIP-30 wallets (getUsedAddresses / getChangeAddress) return addresses as raw
+ * hex CBOR, while Mesh's `deserializeAddress` only accepts bech32. This accepts
+ * either form and always returns bech32 (addr_test1... / addr1...).
+ */
+function toBech32(address: string): string {
+  const addr = (address ?? "").trim();
+  if (!addr) throw new Error("address is required");
+  if (/^[0-9a-fA-F]+$/.test(addr)) {
+    const parsed = Address.fromString(addr);
+    if (!parsed) throw new Error("not a valid Cardano address (hex)");
+    return parsed.toBech32();
+  }
+  return addr;
+}
+
+/**
+ * The backend never holds keys: it only builds the unsigned tx. The "wallet"
+ * is just the payer's address; Mesh reads its UTxOs through the provider and
+ * sends the change back to it. The browser wallet signs and submits.
+ */
+function payerFor(address: string, utxos?: string[]) {
+  return {
+    getChangeAddress: async () => address,
+    getNetworkId: async () => 0, // preprod
+    // CBOR hex UTxOs straight from the browser wallet (CIP-30 getUtxos). When
+    // present, Mesh uses them instead of asking Blockfrost for the address.
+    ...(utxos && utxos.length > 0 ? { getUtxos: async () => utxos } : {}),
+  } as any;
+}
+
+/**
+ * Mesh derives the Blockfrost host from the first 7 chars of the key
+ * ("preprod…" → cardano-preprod.blockfrost.io). A Demeter key ("blockfrost1…")
+ * doesn't follow that pattern, so for those we point Mesh at the Demeter URL
+ * and attach the key as the `project_id` header ourselves.
+ */
+async function makeProvider() {
+  const { BlockfrostProvider } = await import("@meshsdk/core");
+  const key = process.env.BLOCKFROST_API_KEY || "blockfrost1jpafye57utwfwytdsed";
+  if (/^(preprod|preview|mainnet)/.test(key)) return new BlockfrostProvider(key);
+  const provider = new BlockfrostProvider(API_BASE) as any;
+  provider._axiosInstance.defaults.headers.common["project_id"] = key;
+  provider._network = "preprod";
+  return provider as InstanceType<typeof BlockfrostProvider>;
+}
+
+async function makeContract(payerAddress: string, utxos?: string[]) {
+  const { EscrowContract } = await import("@off-chain/contract.js");
+  const provider = await makeProvider();
+  return new EscrowContract({
+    provider,
+    network: "preprod",
+    wallet: payerFor(payerAddress, utxos),
+    feeSinkAddress: FEE_SINK_ADDRESS,
+  });
+}
 
 export async function escrowRoutes(app: FastifyInstance) {
   const getProjectId = () =>
@@ -134,41 +196,80 @@ export async function escrowRoutes(app: FastifyInstance) {
     }
   });
 
-  // POST /api/escrows/create - Build create escrow transaction
+  // POST /api/escrows/create - Build the (unsigned) create-escrow transaction
   app.post("/escrows/create", async (request, reply) => {
-    const { initiator, beneficiary, amountAda, deadlineHours, feeBps, journalRef } = request.body as any;
+    const { initiator, beneficiary, amountAda, deadlineHours, feeBps, journalRef, changeAddress, utxos } =
+      (request.body ?? {}) as any;
+
+    // Accept hex (CIP-30) or bech32 and normalise to bech32.
+    let initiatorBech32: string;
+    let beneficiaryBech32: string;
+    try {
+      initiatorBech32 = toBech32(initiator);
+    } catch (e: any) {
+      reply.code(400);
+      return { error: `Invalid initiator address: ${e.message}` };
+    }
+    try {
+      beneficiaryBech32 = toBech32(beneficiary);
+    } catch (e: any) {
+      reply.code(400);
+      return { error: `Invalid beneficiary address: ${e.message}` };
+    }
 
     try {
-      // Import off-chain contract dynamically
-      const { EscrowContract } = await import("@off-chain/contract.js");
-      const { BlockfrostProvider } = await import("@meshsdk/core");
-
-      const provider = new BlockfrostProvider(getProjectId());
-      const contract = new EscrowContract({
-        provider,
-        network: "preprod",
-        wallet: { signTx: async (tx: string) => tx } as any, // Dummy wallet for building
-        feeSinkAddress: "addr_test1qzttdu6d96klw8xvme7ctwuv0jg7xns0vm35ksv4l722aupyayzk39uascqj78hynwh3ax5w8ch5n9062k0vpnj3dlpsjt6afz",
-      });
-
-      // Convert addresses to credentials
       const { deserializeAddress } = await import("@meshsdk/core");
-      const initiatorAddr = deserializeAddress(initiator);
-      const beneficiaryAddr = deserializeAddress(beneficiary);
 
-      const deadlineMs = BigInt(Date.now() + deadlineHours * 60 * 60 * 1000);
+      let initiatorAddr;
+      let beneficiaryAddr;
+      try {
+        initiatorAddr = deserializeAddress(initiatorBech32);
+      } catch (e: any) {
+        reply.code(400);
+        return { error: `Invalid initiator address: ${e.message}` };
+      }
+      try {
+        beneficiaryAddr = deserializeAddress(beneficiaryBech32);
+      } catch (e: any) {
+        reply.code(400);
+        return { error: `Invalid beneficiary address: ${e.message}` };
+      }
+
+      if (!initiatorAddr.pubKeyHash) {
+        reply.code(400);
+        return { error: "Initiator address must be a payment key address (addr_...), not a script or stake address" };
+      }
+      if (!beneficiaryAddr.pubKeyHash) {
+        reply.code(400);
+        return { error: "Beneficiary address must be a payment key address (addr_...), not a script or stake address" };
+      }
+
+      const ada = Number(amountAda);
+      const hours = Number(deadlineHours);
+      if (!Number.isInteger(ada) || ada <= 0) {
+        reply.code(400);
+        return { error: "amountAda must be a positive integer" };
+      }
+      if (!Number.isFinite(hours) || hours <= 0) {
+        reply.code(400);
+        return { error: "deadlineHours must be a positive number" };
+      }
+
+      const payer = changeAddress ? toBech32(changeAddress) : initiatorBech32;
+      const contract = await makeContract(payer, Array.isArray(utxos) ? utxos : undefined);
+      const deadlineMs = BigInt(Math.floor(Date.now() + hours * 60 * 60 * 1000));
 
       const built = await contract.createEscrow({
         initiator: { kind: "key", hash: initiatorAddr.pubKeyHash },
         beneficiary: { kind: "key", hash: beneficiaryAddr.pubKeyHash },
         deadlineMs,
-        feeBps: BigInt(feeBps),
+        feeBps: BigInt(feeBps ?? 0),
         journalRef: journalRef || "journal-escrow",
-        value: { lovelace: BigInt(amountAda) * 1_000_000n },
+        value: { lovelace: BigInt(ada) * 1_000_000n },
       });
 
-      // Return the unsigned transaction hex
-      return { tx: built };
+      // `built` is a BuiltTx object; the wallet needs the CBOR hex string.
+      return { tx: built.tx };
     } catch (err: any) {
       app.log.error(err);
       reply.code(500);
@@ -176,96 +277,57 @@ export async function escrowRoutes(app: FastifyInstance) {
     }
   });
 
-  // POST /api/escrows/release - Build release transaction
-  app.post("/escrows/release", async (request, reply) => {
-    const { txHash, outputIndex } = request.body as any;
+  // Shared handler for release / refund / cancel: all spend the escrow UTxO and
+  // are paid for (fees, collateral, change) by the connected wallet.
+  const registerSpendRoute = (
+    action: "release" | "refund" | "cancel",
+    build: (contract: any, utxo: any) => Promise<{ tx: string }>,
+  ) => {
+    app.post(`/escrows/${action}`, async (request, reply) => {
+      const { txHash, address, utxos } = (request.body ?? {}) as any;
 
-    try {
-      const { EscrowContract } = await import("@off-chain/contract.js");
-      const { BlockfrostProvider } = await import("@meshsdk/core");
-
-      const provider = new BlockfrostProvider(getProjectId());
-      const contract = new EscrowContract({
-        provider,
-        network: "preprod",
-        wallet: { signTx: async (tx: string) => tx } as any,
-        feeSinkAddress: "addr_test1qzttdu6d96klw8xvme7ctwuv0jg7xns0vm35ksv4l722aupyayzk39uascqj78hynwh3ax5w8ch5n9062k0vpnj3dlpsjt6afz",
-      });
-
-      const escrowUtxo = await contract.getEscrowUtxo(txHash);
-      if (!escrowUtxo) {
-        reply.code(404);
-        return { error: "Escrow not found" };
+      let payer: string;
+      try {
+        payer = toBech32(address);
+      } catch (e: any) {
+        reply.code(400);
+        return { error: `Invalid wallet address: ${e.message}` };
       }
 
-      const built = await contract.releaseEscrow(escrowUtxo);
-      return { tx: built };
-    } catch (err: any) {
-      app.log.error(err);
-      reply.code(500);
-      return { error: err.message || "Failed to build release transaction" };
+      try {
+        const contract = await makeContract(payer, Array.isArray(utxos) ? utxos : undefined);
+        const escrowUtxo = await contract.getEscrowUtxo(txHash);
+        if (!escrowUtxo) {
+          reply.code(404);
+          return { error: "Escrow not found" };
+        }
+        const built = await build(contract, escrowUtxo);
+        return { tx: built.tx };
+      } catch (err: any) {
+        app.log.error(err);
+        reply.code(500);
+        return { error: err.message || `Failed to build ${action} transaction` };
+      }
+    });
+  };
+
+  registerSpendRoute("release", (c, u) => c.releaseEscrow(u));
+  registerSpendRoute("refund", (c, u) => c.refundEscrow(u));
+  registerSpendRoute("cancel", (c, u) => c.cancelEscrow(u));
+
+  // POST /api/tx/assemble - CIP-30 signTx returns only the witness set; merge it
+  // into the unsigned tx so the wallet can submit a complete transaction.
+  app.post("/tx/assemble", async (request, reply) => {
+    const { tx, witnessSet } = (request.body ?? {}) as any;
+    if (typeof tx !== "string" || typeof witnessSet !== "string") {
+      reply.code(400);
+      return { error: "tx and witnessSet (CBOR hex strings) are required" };
     }
-  });
-
-  // POST /api/escrows/refund - Build refund transaction
-  app.post("/escrows/refund", async (request, reply) => {
-    const { txHash, outputIndex } = request.body as any;
-
     try {
-      const { EscrowContract } = await import("@off-chain/contract.js");
-      const { BlockfrostProvider } = await import("@meshsdk/core");
-
-      const provider = new BlockfrostProvider(getProjectId());
-      const contract = new EscrowContract({
-        provider,
-        network: "preprod",
-        wallet: { signTx: async (tx: string) => tx } as any,
-        feeSinkAddress: "addr_test1qzttdu6d96klw8xvme7ctwuv0jg7xns0vm35ksv4l722aupyayzk39uascqj78hynwh3ax5w8ch5n9062k0vpnj3dlpsjt6afz",
-      });
-
-      const escrowUtxo = await contract.getEscrowUtxo(txHash);
-      if (!escrowUtxo) {
-        reply.code(404);
-        return { error: "Escrow not found" };
-      }
-
-      const built = await contract.refundEscrow(escrowUtxo);
-      return { tx: built };
+      return { tx: addVKeyWitnessSetToTransaction(tx, witnessSet) };
     } catch (err: any) {
-      app.log.error(err);
-      reply.code(500);
-      return { error: err.message || "Failed to build refund transaction" };
-    }
-  });
-
-  // POST /api/escrows/cancel - Build cancel transaction
-  app.post("/escrows/cancel", async (request, reply) => {
-    const { txHash, outputIndex } = request.body as any;
-
-    try {
-      const { EscrowContract } = await import("@off-chain/contract.js");
-      const { BlockfrostProvider } = await import("@meshsdk/core");
-
-      const provider = new BlockfrostProvider(getProjectId());
-      const contract = new EscrowContract({
-        provider,
-        network: "preprod",
-        wallet: { signTx: async (tx: string) => tx } as any,
-        feeSinkAddress: "addr_test1qzttdu6d96klw8xvme7ctwuv0jg7xns0vm35ksv4l722aupyayzk39uascqj78hynwh3ax5w8ch5n9062k0vpnj3dlpsjt6afz",
-      });
-
-      const escrowUtxo = await contract.getEscrowUtxo(txHash);
-      if (!escrowUtxo) {
-        reply.code(404);
-        return { error: "Escrow not found" };
-      }
-
-      const built = await contract.cancelEscrow(escrowUtxo);
-      return { tx: built };
-    } catch (err: any) {
-      app.log.error(err);
-      reply.code(500);
-      return { error: err.message || "Failed to build cancel transaction" };
+      reply.code(400);
+      return { error: err.message || "Failed to assemble transaction" };
     }
   });
 

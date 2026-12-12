@@ -5,8 +5,40 @@ interface CreateEscrowProps {
   wallet: any;
 }
 
+// Bech32 alphabet (no: b, i, o, 1)
+const BECH32_ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const BECH32_DATA_REGEX = new RegExp(`^[${BECH32_ALPHABET}]+$`);
+
+function validateCardanoAddress(address: string): string | null {
+  if (!address || !address.trim()) return "Address is required";
+  const addr = address.trim();
+
+  // Cardano payment addresses: addr_test1 (testnet) or addr1 (mainnet)
+  if (!/^(addr_test1|addr1|addr_shared1|stake_test1|stake1)/.test(addr)) {
+    return "Invalid address format. Expected a Cardano payment address (addr_test1... or addr1...)";
+  }
+
+  // Payment addresses must have a '1' separator with valid bech32 data after it
+  const separatorIdx = addr.indexOf("1", addr.length > 4 ? 4 : 0);
+  if (separatorIdx <= 0) return "Malformed address: missing checksum separator";
+
+  const dataPart = addr.slice(separatorIdx + 1);
+  if (dataPart.length < 32) return "Malformed address: too short";
+  if (!BECH32_DATA_REGEX.test(dataPart)) {
+    return `Invalid character in address. Allowed alphabet: ${BECH32_ALPHABET} (note: no 'b', 'i', 'o' or '1' in the data part)`;
+  }
+
+  // Reject stake addresses for beneficiary (payment required)
+  if (addr.startsWith("stake_")) {
+    return "Stake addresses are not valid as escrow beneficiaries. Use a payment address (addr_...)";
+  }
+
+  return null;
+}
+
 export function CreateEscrow({ onSuccess, wallet }: CreateEscrowProps) {
   const [beneficiary, setBeneficiary] = useState("");
+  const [beneficiaryError, setBeneficiaryError] = useState<string | null>(null);
   const [amount, setAmount] = useState("10");
   const [deadlineHours, setDeadlineHours] = useState("24");
   const [feeBps, setFeeBps] = useState("25");
@@ -15,8 +47,25 @@ export function CreateEscrow({ onSuccess, wallet }: CreateEscrowProps) {
   const [txHash, setTxHash] = useState("");
   const [error, setError] = useState("");
 
+  const handleBeneficiaryChange = (value: string) => {
+    setBeneficiary(value);
+    if (value.trim()) {
+      setBeneficiaryError(validateCardanoAddress(value));
+    } else {
+      setBeneficiaryError(null);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    // Validate beneficiary before submitting
+    const benError = validateCardanoAddress(beneficiary);
+    if (benError) {
+      setBeneficiaryError(benError);
+      return;
+    }
+
     setStatus("building");
     setError("");
 
@@ -24,12 +73,21 @@ export function CreateEscrow({ onSuccess, wallet }: CreateEscrowProps) {
       // Call BFF to build the transaction
       const addresses = await wallet.getUsedAddresses();
       const initiatorAddress = addresses[0];
+      const utxos = await wallet.getUtxos();
+      const changeAddress = await wallet.getChangeAddress();
+      if (!utxos || utxos.length === 0) {
+        throw new Error(
+          "Your wallet has no UTxOs on the network it's connected to. Switch it to Preprod and fund it with test ADA from the Cardano faucet.",
+        );
+      }
 
       const response = await fetch("/api/escrows/create", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           initiator: initiatorAddress,
+          changeAddress,
+          utxos,
           beneficiary,
           amountAda: parseInt(amount),
           deadlineHours: parseInt(deadlineHours),
@@ -85,12 +143,15 @@ export function CreateEscrow({ onSuccess, wallet }: CreateEscrowProps) {
           <label className="label">Beneficiary Address</label>
           <input
             type="text"
-            className="input"
-            placeholder="addr_test1..."
+            className={`input ${beneficiaryError ? "border-red-500 focus:border-red-500" : ""}`}
+            placeholder="addr_test1... or addr1..."
             value={beneficiary}
-            onChange={(e) => setBeneficiary(e.target.value)}
+            onChange={(e) => handleBeneficiaryChange(e.target.value)}
             required
           />
+          {beneficiaryError && (
+            <p className="mt-1 text-xs text-red-400">{beneficiaryError}</p>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-4">

@@ -35,7 +35,7 @@ function detectInstalledWallets(): typeof KNOWN_WALLETS {
 }
 
 export function WalletConnect() {
-  const { connected, address, connect, disconnect, networkId } =
+  const { connected, address, connect, disconnect, networkId, live, connectLive } =
     useContext(WalletContext);
   const [showDropdown, setShowDropdown] = useState(false);
   const [installedWallets, setInstalledWallets] = useState<typeof KNOWN_WALLETS>([]);
@@ -87,7 +87,7 @@ export function WalletConnect() {
           <span
             className={`w-2 h-2 rounded-full ${isPreprod ? "bg-green-400" : "bg-yellow-400"}`}
           />
-          {address.slice(0, 8)}...{address.slice(-6)}
+          {live ? `🟢 Live · ${live}` : `${address.slice(0, 8)}...${address.slice(-6)}`}
         </button>
         {showDropdown && (
           <div className="absolute right-0 top-full mt-2 w-72 card py-2 z-50">
@@ -131,6 +131,25 @@ export function WalletConnect() {
               {error}
             </div>
           )}
+
+          <div className="px-3 py-1 text-xs text-[var(--muted-foreground)] uppercase tracking-wider">
+            Live Demo Mode
+          </div>
+          {(["initiator", "beneficiary"] as const).map((r) => (
+            <button
+              key={r}
+              onClick={() => {
+                connectLive(r);
+                setShowDropdown(false);
+              }}
+              className="w-full text-left px-3 py-2 text-sm hover:bg-[var(--accent)] rounded flex items-center gap-2"
+            >
+              <span>🟢</span>
+              {r === "initiator" ? "Demo Live · Initiator (pays)" : "Demo Live · Beneficiary (receives)"}
+              <span className="ml-auto text-xs text-emerald-400">Preprod</span>
+            </button>
+          ))}
+          <hr className="border-[var(--border)] my-2" />
 
           {installedWallets.length > 0 ? (
             <>

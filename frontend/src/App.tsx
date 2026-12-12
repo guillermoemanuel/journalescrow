@@ -1,4 +1,5 @@
-import { useState, createContext, useContext } from "react";
+import { useState, useRef, useEffect, createContext, useContext } from "react";
+import { LiveView, type LiveRole } from "./components/LiveView";
 import { CreateEscrow } from "./components/CreateEscrow";
 import { Dashboard } from "./components/Dashboard";
 import { WalletConnect } from "./components/WalletConnect";
@@ -11,8 +12,12 @@ type WalletContextType = {
   networkId: number | null; // 0 = testnet/preprod, 1 = mainnet
   connect: (walletId: string) => Promise<void>;
   disconnect: () => void;
-  signTx: (tx: string) => Promise<string>;
+  signTx: (tx: string, partialSign?: boolean) => Promise<string>;
   submitTx: (tx: string) => Promise<string>;
+  getUtxos: () => Promise<string[]>;
+  getChangeAddress: () => Promise<string>;
+  live: LiveRole | null;
+  connectLive: (role: LiveRole) => void;
 };
 
 export const WalletContext = createContext<WalletContextType>({
@@ -23,12 +28,25 @@ export const WalletContext = createContext<WalletContextType>({
   disconnect: () => {},
   signTx: async () => "",
   submitTx: async () => "",
+  getUtxos: async () => [],
+  getChangeAddress: async () => "",
+  live: null,
+  connectLive: () => {},
 });
 
 type View = "home" | "create" | "dashboard";
 
 function AppContent() {
-  const { connected, address } = useContext(WalletContext);
+  const { connected, address, signTx, submitTx, getUtxos, getChangeAddress, live, disconnect } =
+    useContext(WalletContext);
+  // Same shape the forms expect; backed by the real CIP-30 api.
+  const wallet = {
+    getUsedAddresses: async () => [address!],
+    signTx,
+    submitTx,
+    getUtxos,
+    getChangeAddress,
+  };
   const [view, setView] = useState<View>("home");
   const [selectedEscrow, setSelectedEscrow] = useState<{
     txHash: string;
@@ -52,7 +70,7 @@ function AppContent() {
           </button>
 
           <nav className="flex items-center gap-4">
-            {connected && (
+            {connected && !live && (
               <>
                 <button
                   onClick={() => setView("dashboard")}
@@ -83,7 +101,9 @@ function AppContent() {
 
       {/* Main */}
       <main className="max-w-6xl mx-auto px-4 py-8">
-        {!connected ? (
+        {live ? (
+          <LiveView role={live} onExit={disconnect} />
+        ) : !connected ? (
           <HeroSection />
         ) : view === "home" ? (
           <HomeView
@@ -93,13 +113,13 @@ function AppContent() {
         ) : view === "create" ? (
           <CreateEscrow
             onSuccess={() => setView("dashboard")}
-            wallet={{ getUsedAddresses: async () => [address!] }}
+            wallet={wallet}
           />
         ) : selectedEscrow ? (
           <EscrowActions
             escrow={selectedEscrow}
             onBack={() => setSelectedEscrow(null)}
-            wallet={{}}
+            wallet={wallet}
           />
         ) : (
           <Dashboard
@@ -199,6 +219,29 @@ function WalletProvider({ children }: { children: React.ReactNode }) {
   const [connected, setConnected] = useState(false);
   const [address, setAddress] = useState<string | null>(null);
   const [networkId, setNetworkId] = useState<number | null>(null);
+  const apiRef = useRef<any>(null); // CIP-30 api returned by wallet.enable()
+  // Live sessions are per browser tab (sessionStorage), so two tabs = two actors.
+  const [live, setLive] = useState<LiveRole | null>(() => {
+    const fromUrl = new URLSearchParams(window.location.search).get("live");
+    const stored = sessionStorage.getItem("journalescrow-live-role");
+    const r = fromUrl ?? stored;
+    return r === "initiator" || r === "beneficiary" ? r : null;
+  });
+
+  const connectLive = (role: LiveRole) => {
+    apiRef.current = null;
+    sessionStorage.setItem("journalescrow-live-role", role);
+    setLive(role);
+    setAddress(`live:${role}`);
+    setNetworkId(0);
+    setConnected(true);
+  };
+
+  // Auto-connect when the tab already has a live session (reload or ?live=role).
+  useEffect(() => {
+    if (live) connectLive(live);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const connect = async (walletId: string) => {
     try {
@@ -216,15 +259,21 @@ function WalletProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      // Enable the wallet (CIP-30)
+      // Check if wallet is ready (some wallets have isReady)
+      if (typeof wallet.isReady === "function" && !wallet.isReady()) {
+        throw new Error(
+          `${walletId} is not ready. Please unlock the wallet extension first.`,
+        );
+      }
+
+      // Enable the wallet (CIP-30) - this prompts user to allow connection
       const api = await wallet.enable();
 
       // Get used addresses
       const addresses = await api.getUsedAddresses();
       if (!addresses || addresses.length === 0) {
-        throw new Error(
-          "No addresses found in wallet. Please create or restore a wallet first.",
-        );
+        // Wallet is connected but empty - user needs to create/restore account
+        throw new WalletEmptyError(walletId);
       }
 
       // Get network id (CIP-30)
@@ -235,6 +284,7 @@ function WalletProvider({ children }: { children: React.ReactNode }) {
         console.warn("Could not detect network id:", e);
       }
 
+      apiRef.current = api;
       setAddress(addresses[0]);
       setNetworkId(netId);
       setConnected(true);
@@ -245,28 +295,62 @@ function WalletProvider({ children }: { children: React.ReactNode }) {
   };
 
   const disconnect = () => {
+    apiRef.current = null;
+    sessionStorage.removeItem("journalescrow-live-role");
+    setLive(null);
     setConnected(false);
     setAddress(null);
     setNetworkId(null);
   };
 
-  const signTx = async (_tx: string) => {
-    // This would use the wallet API to sign
-    return _tx;
+  // CIP-30 signTx returns only the witness set, so the BFF merges it into the
+  // unsigned tx and we hand back a complete, submittable transaction.
+  const signTx = async (tx: string, partialSign = true) => {
+    if (!apiRef.current) throw new Error("Wallet not connected");
+    const witnessSet = await apiRef.current.signTx(tx, partialSign);
+    const res = await fetch("/api/tx/assemble", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tx, witnessSet }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to assemble signed transaction");
+    return data.tx as string;
   };
 
-  const submitTx = async (_tx: string) => {
-    // This would submit to the chain
-    return "tx-hash";
+  // The wallet's own UTxOs (CBOR hex) and change address: what pays for the tx.
+  const getUtxos = async (): Promise<string[]> => {
+    if (!apiRef.current) throw new Error("Wallet not connected");
+    return (await apiRef.current.getUtxos()) ?? [];
+  };
+
+  const getChangeAddress = async (): Promise<string> => {
+    if (!apiRef.current) throw new Error("Wallet not connected");
+    return apiRef.current.getChangeAddress();
+  };
+
+  const submitTx = async (tx: string) => {
+    if (!apiRef.current) throw new Error("Wallet not connected");
+    return apiRef.current.submitTx(tx);
   };
 
   return (
     <WalletContext.Provider
-      value={{ connected, address, networkId, connect, disconnect, signTx, submitTx }}
+      value={{ connected, address, networkId, connect, disconnect, signTx, submitTx, getUtxos, getChangeAddress, live, connectLive }}
     >
       {children}
     </WalletContext.Provider>
   );
+}
+
+// Custom error for empty wallet - can be caught and handled specially
+export class WalletEmptyError extends Error {
+  walletId: string;
+  constructor(walletId: string) {
+    super(`No accounts found in ${walletId}. Please create or restore a wallet first.`);
+    this.name = "WalletEmptyError";
+    this.walletId = walletId;
+  }
 }
 
 export default function App() {

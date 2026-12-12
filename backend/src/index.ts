@@ -2,6 +2,34 @@ import Fastify from "fastify";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import { escrowRoutes } from "./routes/escrows.js";
+import { liveRoutes } from "./routes/live.js";
+import { fileURLToPath } from "node:url";
+import { loadEnv } from "@off-chain/node.js";
+import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+
+// Load the shared root .env (BLOCKFROST_API_KEY, LIVE_MODE, ...) — the BFF doesn't get it otherwise.
+// This populates process.env so that liveEnabled() in live.ts works correctly.
+const SRC_DIR = fileURLToPath(new URL(".", import.meta.url)); // backend/src
+const ROOT = resolve(SRC_DIR, "../.."); // project root (journalescrow/)
+
+const envFiles = [
+  resolve(ROOT, ".env"),
+  resolve(ROOT, "off-chain/.env.local"),
+  resolve(ROOT, "off-chain/.env"),
+].filter(existsSync);
+
+console.log("[BFF] Loading env from:", envFiles);
+
+loadEnv(envFiles);
+
+console.log("[BFF] LIVE_MODE =", process.env.LIVE_MODE);
+console.log("[BFF] CARDANO_NETWORK =", process.env.CARDANO_NETWORK);
+console.log("[BFF] BLOCKFROST_API_KEY present =", !!process.env.BLOCKFROST_API_KEY);
+console.log("[BFF] DEMETER_API_KEY present =", !!process.env.DEMETER_API_KEY);
+console.log("[BFF] MNEMONIC present =", !!process.env.MNEMONIC);
+console.log("[BFF] FEE_SINK_ADDRESS present =", !!process.env.FEE_SINK_ADDRESS);
+console.log("[BFF] BENEFICIARY_MNEMONIC words =", (process.env.BENEFICIARY_MNEMONIC ?? "").trim().split(/\s+/).filter(Boolean).length);
 
 const PORT = parseInt(process.env.PORT || "3001");
 const HOST = process.env.HOST || "0.0.0.0";
@@ -29,6 +57,8 @@ async function main() {
 
   // API routes
   await app.register(escrowRoutes, { prefix: "/api" });
+  // Live (real Preprod txs with server-side test wallets) — off unless LIVE_MODE=true
+  await app.register(liveRoutes, { prefix: "/api/live" });
 
   // WebSocket journal endpoint
   app.get("/journal", { websocket: true }, (socket, req) => {
