@@ -105,6 +105,16 @@
 - **Tests**: 2 unit tests pass (blueprint bundling + contract instantiation)
 - **Build**: `just build-off-chain` ✅ (bundles 2 validators)
 
+### 2026-12-12 — Two-Party Cancel (Real Wallets) + Dashboard Badge
+- **`backend/src/routes/escrows.ts`**:
+  - `pendingCancels` Map → **persisted to disk** (`backend/data/escrows-pending-cancel.json`): load on boot, persist on set/delete, **24 h TTL** prune on load + on GET (kills zombie requests, survives restarts/multi-instance hand-off).
+- **`frontend/src/components/Dashboard.tsx`**:
+  - Global badge polling `/api/escrows/cancel/pending` every 5 s:
+    - amber **“🤝 Cancel pending — your co-sign needed”** (other party requested, role ≠ observer)
+    - muted **“⏳ Cancel requested — waiting for the other party”**
+- **Verified**: backend `tsc` + frontend `tsc -b && vite build` green; smoke test POST → kill → restart → GET still present → DELETE clears file (`[]`).
+- **Flow (two real wallets)**: A builds+parks (A pays fees/collateral) → B polls (4 s in escrow view, 5 s badge in Dashboard) → co-sign → BFF merges witness sets via `/tx/assemble` (Mesh `addVKeyWitnessSetToTransaction` **unions with dedup by vkey** — verified in `@meshsdk/core-cst` source) → B submits. On-chain Cancel requires `is_authorized(initiator) && is_authorized(beneficiary)`; no time-lock on cancel, so approval can happen any time later.
+
 ### 2026-12-10 — Full Stack Baseline
 - `just build` ✅ (on-chain + off-chain)
 - `just test` ✅ (10 on-chain + 2 off-chain; devnet skip on Windows)
@@ -121,11 +131,11 @@
 | **Blueprint** | ✅ Synced | `blueprint/plutus.json` has 2 validators |
 | **Tests** | ✅ Green | 20 on-chain + 5 off-chain |
 | **Preprod deploy** | ✅ Verified | `addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd` (Create/Release/Refund/Cancel all verified) |
-| **Frontend** | ⬜ Not started | React + Vite + Tailwind + shadcn/ui |
-| **BFF (Fastify)** | ⬜ Not started | WS + REST for journal |
-| **`just frontend`** | ⬜ Not started | Single-command dev |
+| **Frontend** | ✅ Done | React 19 + Vite + Tailwind + shadcn/ui; CIP-30 + Live mirror mode + role-aware UI + Dashboard cancel badge |
+| **BFF (Fastify)** | ✅ Done | REST + WS journal; tx builders (create/release/refund/cancel), two-party cancel hand-off (persisted), `/live/*` demo mode |
+| **`just frontend`** | ✅ Done | Single-command dev (concurrent vite + tsx backend) |
 | **Pitch PDF** | ⬜ Not started | Business model + profitability |
-| **README** | ✅ Updated | Addresses, verified txs, commands, `.env.example` |
+| **README** | ✅ Updated | Addresses, verified txs, commands, `.env.example`, two-party cancel flow |
 
 ---
 
@@ -144,31 +154,11 @@
 
 ## Immediate Next Actions (Priority Order)
 
-1. **Deploy to Preprod**
-   - `cd on-chain && aiken build`
-   - Submit Create tx (lock 10 ADA) → get script address + policy IDs
-   - Update `README.md` with addresses
-
-2. **Frontend Scaffold**
-   - `npm create vite@latest frontend -- --template react-ts`
-   - Tailwind + shadcn/ui + MeshJS `BrowserWallet`
-   - Pages: Connect → Create Escrow → Dashboard (polling) → Release/Refund/Cancel
-
-3. **BFF (Fastify)**
-   - `backend/` with `fastify` + `@fastify/websocket`
-   - Poll Preprod (Blockfrost/Koios) for escrow UTxOs → WS `/journal`
-   - `GET /api/escrows`, `GET /api/escrows/:id`, `GET /api/journal`
-
-4. **`just frontend` Integration**
-   - Extend root `Justfile` with `frontend:` target
-   - Concurrent `vite dev` + `tsx backend/index.ts`
-
-5. **Pitch & Video**
-   - 8-slide deck: Problem → Solution → Architecture → Security → Business → Traction → Ask
-   - 3-min demo: Connect wallet → Create → Live dashboard → Release → Profitability
-
-6. **README Polish**
-   - Team, overview, commands, `.env.example`, addresses, security notes, profitability
+1. **`.env.example` verification** — ensure root + backend + frontend templates are complete.
+2. **Pitch** — 8-slide deck + 3-min demo video showing profitability (due 15 Dec 18:00 UTC).
+3. **Deploy** — frontend on **Vercel** + BFF on **Render** (single instance, so the two-party cancel hand-off stays consistent).
+4. **Submission** — final commit SHA + repo URL + hosted frontend before **13 Dec 18:00 UTC**.
+5. **Live e2e (optional)** — two Lace accounts on Preprod: request cancel from A, badge + approve from B (needs a 2nd CIP-30 account funded from the faucet).
 
 ---
 
@@ -228,5 +218,5 @@ PROVIDER_KEY="blockfrost|koios key"
 
 ---
 
-*Last updated: 2026-12-11 (commit `1abf5d3` + docs fix)*
-*Next review: after frontend/BFF delivery*
+*Last updated: 2026-12-12 (two-party cancel persistence + Dashboard badge; commit pending)*
+*Next review: after deploy (Vercel + Render) and pitch delivery*

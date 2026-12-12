@@ -32,6 +32,8 @@ export function Dashboard({ onSelectEscrow }: DashboardProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [onlyMine, setOnlyMine] = useState(false);
+  // txHash -> requestedByHash for two-party cancel requests parked in the BFF.
+  const [pendingByTx, setPendingByTx] = useState<Map<string, string>>(new Map());
 
   const fetchEscrows = useCallback(async () => {
     setLoading(true);
@@ -64,6 +66,27 @@ export function Dashboard({ onSelectEscrow }: DashboardProps) {
   useEffect(() => {
     fetchEscrows();
   }, [fetchEscrows]);
+
+  // Cancel requests parked by the other party (auto-refreshed): the badge tells
+  // you a co-signature is needed before even opening the escrow.
+  const fetchPendingCancels = useCallback(async () => {
+    try {
+      const res = await fetch("/api/escrows/cancel/pending");
+      const data = await res.json().catch(() => ({}));
+      const list: Array<{ txHash: string; requestedByHash: string }> = Array.isArray(data.pending)
+        ? data.pending
+        : [];
+      setPendingByTx(new Map(list.map((p) => [p.txHash, p.requestedByHash])));
+    } catch {
+      /* keep last known state */
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchPendingCancels();
+    const id = setInterval(fetchPendingCancels, 5000);
+    return () => clearInterval(id);
+  }, [fetchPendingCancels]);
 
   // Roles are recomputed whenever the connected wallet / account changes.
   const rows = useMemo(
@@ -114,6 +137,10 @@ export function Dashboard({ onSelectEscrow }: DashboardProps) {
         <div className="space-y-4">
           {visible.map(({ escrow, role }) => {
             const badge = ROLE_BADGE[role];
+            const requestedBy = pendingByTx.get(escrow.txHash);
+            const mineHashes = new Set(ownedKeyHashes.map((h) => h.toLowerCase()));
+            const waitingOther = !!requestedBy && mineHashes.has(requestedBy.toLowerCase());
+            const canApprove = !!requestedBy && !waitingOther && role !== "observer";
             const net = networkId ?? 0;
             const ini = enterpriseAddressFromKeyHash(escrow.initiatorHash, net);
             const ben = enterpriseAddressFromKeyHash(escrow.beneficiaryHash, net);
@@ -127,6 +154,16 @@ export function Dashboard({ onSelectEscrow }: DashboardProps) {
                   <div className="flex items-center gap-3 mb-2 flex-wrap">
                     <span className="badge badge-active">active</span>
                     <span className={`text-xs px-2 py-0.5 rounded-full border ${badge.cls}`}>{badge.text}</span>
+                    {canApprove && (
+                      <span className="text-xs px-2 py-0.5 rounded-full border bg-amber-500/15 text-amber-300 border-amber-500/30">
+                        🤝 Cancel pending — your co-sign needed
+                      </span>
+                    )}
+                    {waitingOther && (
+                      <span className="text-xs px-2 py-0.5 rounded-full border bg-[var(--muted)] text-[var(--muted-foreground)] border-[var(--border)]">
+                        ⏳ Cancel requested — waiting for the other party
+                      </span>
+                    )}
                     <span className="text-sm text-[var(--muted-foreground)] font-mono">
                       {escrow.txHash.slice(0, 12)}...
                     </span>

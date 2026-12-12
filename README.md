@@ -73,6 +73,35 @@ Full lifecycle verified: **Create → Release**, **Create → Refund**, **Create
 | Create (for Cancel) | `3687a6bc091afc5bc2f3ed81787beb5a9e78558d5fe3400948e75163cafc3e75` | `5516624` |
 | Cancel | `b974d87f8f634a9e714aebc0158912ca383cba190b2e660c110767b30e4b5805` | `5516660` |
 
+## Two-Party Cancel (Real Wallets)
+
+When the initiator and beneficiary are different CIP-30 wallets, `Cancel` requires
+both signatures on the same transaction. The BFF orchestrates the hand-off:
+
+1. **A (initiator)** clicks *Request cancel* → the BFF builds the unsigned tx (A
+   pays fees + collateral), A signs it with `signTx` (partial witness set), and
+   the tx + witness set is **parked in the BFF** (`POST /api/escrows/cancel/pending`).
+2. **B (beneficiary)** sees a global badge in the Dashboard —
+   *“🤝 Cancel pending — your co-sign needed”* (or *“⏳ Cancel requested — waiting
+   for the other party”* if A is still holding it) — and can approve from the
+   escrow detail view, which polls every 4 s.
+3. B co-signs → the BFF merges both witness sets (`POST /api/tx/assemble`, Mesh
+   unions v-keys with dedup) → B submits the complete transaction.
+
+Notes:
+
+- Pending requests are **persisted to disk** (`backend/data/escrows-pending-cancel.json`)
+  so a BFF restart never drops a request; entries expire after **24 h** (TTL) and
+  can simply be re-requested.
+- Both sessions must hit the **same BFF instance** (single-instance deploy).
+- A must have tADA for fees/collateral; if A's UTxOs change between request and
+  approval, B's submission fails and A can re-request (the cancel tx has no time-lock).
+- Compatible CIP-30 wallets that return a witness-set-only `signTx` (e.g. Lace) are
+  required; non-conforming wallets fail at `/tx/assemble` with a clear 400.
+- Live demo mode (`?live=initiator` / `?live=beneficiary`) complements the cancel
+  only when both sides are demo wallets; external-beneficiary cancel requests are
+  rejected with a clear 400.
+
 ## Configuration
 
 Copy `off-chain/.env.example` to `off-chain/.env.local` and fill in:

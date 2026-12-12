@@ -1,5 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { Address, addVKeyWitnessSetToTransaction } from "@meshsdk/core-cst";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const SCRIPT_ADDRESS =
   "addr_test1wzg7xdxuplvvtu68kcd5guyuxjswxt4s7xc059y8055w5kg9evxkd";
@@ -333,8 +336,9 @@ export async function escrowRoutes(app: FastifyInstance) {
 
   // ── Two-party cancel (co-signature hand-off) ────────────────────────────────
   // Party A builds + partially signs the cancel tx and parks it here; party B
-  // later fetches it, adds its own signature and submits. In-memory: a backend
-  // restart drops pending requests (just request again).
+  // later fetches it, adds its own signature and submits. Persisted to disk so
+  // a backend restart doesn't drop a request the other party hasn't approved
+  // yet; entries expire after 24 h (they can be re-requested).
   type PendingCancel = {
     txHash: string;
     tx: string;
@@ -342,10 +346,66 @@ export async function escrowRoutes(app: FastifyInstance) {
     requestedByHash: string;
     createdAt: number;
   };
-  const pendingCancels = new Map<string, PendingCancel>();
+
+  const HERE = dirname(fileURLToPath(import.meta.url));
+  const PENDING_CANCEL_FILE = resolve(HERE, "../../data/escrows-pending-cancel.json");
+  const PENDING_TTL_MS = 24 * 60 * 60 * 1000; // requests older than 24 h are stale
+
+  function loadPendingCancels(): Map<string, PendingCancel> {
+    const map = new Map<string, PendingCancel>();
+    try {
+      if (existsSync(PENDING_CANCEL_FILE)) {
+        const raw: unknown = JSON.parse(readFileSync(PENDING_CANCEL_FILE, "utf8"));
+        if (Array.isArray(raw)) {
+          const cutoff = Date.now() - PENDING_TTL_MS;
+          for (const e of raw as PendingCancel[]) {
+            if (
+              e &&
+              typeof e.txHash === "string" &&
+              typeof e.tx === "string" &&
+              typeof e.witnessSet === "string" &&
+              typeof e.requestedByHash === "string" &&
+              typeof e.createdAt === "number" &&
+              e.createdAt >= cutoff
+            ) {
+              map.set(e.txHash, e);
+            }
+          }
+        }
+      }
+    } catch {
+      /* corrupt file: start over */
+    }
+    return map;
+  }
+  const pendingCancels = loadPendingCancels();
+
+  function persistPendingCancels() {
+    try {
+      mkdirSync(dirname(PENDING_CANCEL_FILE), { recursive: true });
+      writeFileSync(PENDING_CANCEL_FILE, JSON.stringify([...pendingCancels.values()], null, 2));
+    } catch {
+      /* pending set stays in memory */
+    }
+  }
+
+  // Drop entries older than the TTL while running too (avoid zombie requests).
+  const prunePendingCancels = () => {
+    const cutoff = Date.now() - PENDING_TTL_MS;
+    let dropped = false;
+    for (const [k, v] of pendingCancels) {
+      if (v.createdAt < cutoff) {
+        pendingCancels.delete(k);
+        dropped = true;
+      }
+    }
+    if (dropped) persistPendingCancels();
+  };
+
   const HEX = /^[0-9a-fA-F]+$/;
 
   app.get("/escrows/cancel/pending", async (request) => {
+    prunePendingCancels();
     const { txHash } = (request.query ?? {}) as any;
     if (txHash) return { pending: pendingCancels.get(String(txHash)) ?? null };
     return { pending: [...pendingCancels.values()] };
@@ -361,11 +421,13 @@ export async function escrowRoutes(app: FastifyInstance) {
     }
     const entry: PendingCancel = { txHash, tx, witnessSet, requestedByHash, createdAt: Date.now() };
     pendingCancels.set(txHash, entry);
+    persistPendingCancels();
     return { pending: entry };
   });
 
   app.delete<{ Params: { txHash: string } }>("/escrows/cancel/pending/:txHash", async (request) => {
     pendingCancels.delete(request.params.txHash);
+    persistPendingCancels();
     return { ok: true };
   });
 
