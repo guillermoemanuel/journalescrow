@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { Address, addVKeyWitnessSetToTransaction } from "@meshsdk/core-cst";
+import { Address, addVKeyWitnessSetToTransaction, deserializeTx } from "@meshsdk/core-cst";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,29 @@ function toBech32(address: string): string {
     return parsed.toBech32();
   }
   return addr;
+}
+
+/**
+ * Run an async mapper over a list with a bounded number of in-flight
+ * requests — the journal fans out one Blockfrost call per transaction and
+ * hammering the indexer with 50 parallel requests gets rate-limited.
+ */
+async function mapPool<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return out;
 }
 
 /**
@@ -166,49 +189,123 @@ export async function escrowRoutes(app: FastifyInstance) {
     }
   });
 
-  // GET /api/journal - Get journal entries (simplified)
+  // ── Journal: the full escrow history, decoded ──────────────────────────────
+  // Every transaction that touches the script address, classified as a create
+  // or as one of the three spends. Spends are identified by the redeemer's
+  // Plutus Data hash: the on-chain `Action` enum carries no payload, so each
+  // constructor encodes to a constant (Release d87980 / Refund d87a80 /
+  // Cancel d87b80) and hashes to a fixed blake2b-256 — verified against known
+  // live txs. If that lookup ever fails we fall back to counting vkey
+  // witnesses (a cancel always carries both signatures), and finally to a
+  // generic "unwound" label rather than guessing.
+  type JournalAction = "created" | "released" | "refunded" | "cancelled" | "unwound";
+
+  const REDEEMER_ACTIONS: Record<string, "released" | "refunded" | "cancelled"> = {
+    "923918e403bf43c34b4ef6b48eb2ee04babed17320d8d1b9ff9ad086e86f44ec": "released",
+    "8392f0c940435c06888f9bdb8c74a95dc69f156367d6a089cf008ae05caae01e": "refunded",
+    "ff5f5c41a5884f08c6e2055d2c44d4b2548b5fc30b47efaa7d337219190886c5": "cancelled",
+  };
+  const SCRIPT_HASH = "35785139bb2e169226092d8f14355787fbfd0e5071a379ff0d127d0c";
+
+  const bfHeaders = () => ({ project_id: getProjectId() });
+
+  async function classifySpend(txHash: string): Promise<JournalAction> {
+    try {
+      const res = await fetch(`${API_BASE}/txs/${txHash}/redeemers`, { headers: bfHeaders() });
+      if (res.ok) {
+        const redeemers = (await res.json()) as any[];
+        const spend = redeemers.find((r) => r.purpose === "spend" && r.script_hash === SCRIPT_HASH);
+        const action = spend && REDEEMER_ACTIONS[spend.redeemer_data_hash];
+        if (action) return action;
+      }
+    } catch {
+      /* fall through to the witness-count heuristic */
+    }
+    try {
+      const res = await fetch(`${API_BASE}/txs/${txHash}/cbor`, { headers: bfHeaders() });
+      if (res.ok) {
+        const { cbor } = (await res.json()) as { cbor?: string };
+        if (cbor) {
+          const tx: any = deserializeTx(cbor);
+          const signatures = tx.witnessSet().toCore().signatures;
+          if (signatures && signatures.size >= 2) return "cancelled";
+        }
+      }
+    } catch {
+      /* fall through to the generic label */
+    }
+    return "unwound";
+  }
+
+  // GET /api/journal - Full escrow history (create / release / refund / cancel)
   app.get("/journal", async (request, reply) => {
     try {
-      const response = await fetch(
+      const listRes = await fetch(
         `${API_BASE}/addresses/${SCRIPT_ADDRESS}/transactions?order=desc&count=50`,
-        {
-          headers: { project_id: getProjectId() },
-        },
+        { headers: bfHeaders() },
       );
-
-      if (!response.ok) {
-        reply.code(response.status);
+      if (!listRes.ok) {
+        reply.code(listRes.status);
         return { error: "Failed to fetch journal" };
       }
+      const transactions = (await listRes.json()) as Array<{
+        tx_hash: string;
+        block_height: number;
+        block_time: number;
+      }>;
 
-      const transactions = (await response.json()) as any[];
+      const { parseEscrowTerms } = await import("@off-chain/contract.js");
+      const lovelaceOf = (amount: any[] | undefined) =>
+        amount?.find((a: any) => a.unit === "lovelace")?.quantity || "0";
 
-      const journal = await Promise.all(
-        transactions.map(async (tx: any) => {
+      const events = await mapPool(transactions, 6, async (tx) => {
+        try {
+          const res = await fetch(`${API_BASE}/txs/${tx.tx_hash}/utxos`, { headers: bfHeaders() });
+          if (!res.ok) return null;
+          const detail = (await res.json()) as any;
+
+          // The datum rides on both sides: on the script output when the tx
+          // creates an escrow, on the consumed script input when it spends one
+          // — so no extra per-UTxO fetch is needed.
+          const toScript = (detail.outputs ?? []).filter((o: any) => o.address === SCRIPT_ADDRESS);
+          const fromScript = (detail.inputs ?? []).filter((i: any) => i.address === SCRIPT_ADDRESS);
+          if (toScript.length === 0 && fromScript.length === 0) return null;
+
+          const isCreate = toScript.length > 0;
+          const touched = isCreate ? toScript : fromScript;
+          const lovelace = touched
+            .reduce((acc: bigint, u: any) => acc + BigInt(lovelaceOf(u.amount)), 0n)
+            .toString();
+          const type: JournalAction = isCreate ? "created" : await classifySpend(tx.tx_hash);
+
+          let terms: ReturnType<typeof parseEscrowTerms> | null = null;
           try {
-            const txDetail = await fetch(`${API_BASE}/txs/${tx.tx_hash}`, {
-              headers: { project_id: getProjectId() },
-            });
-            const detail = (await txDetail.json()) as any;
-
-            return {
-              txHash: tx.tx_hash,
-              blockHeight: tx.block_height,
-              blockTime: tx.block_time,
-              fee: detail.fee,
-              inputs: detail.inputs.length,
-              outputs: detail.outputs.length,
-            };
+            const datum = touched.find((u: any) => u.inline_datum)?.inline_datum;
+            if (datum) terms = parseEscrowTerms(datum);
           } catch {
-            return {
-              txHash: tx.tx_hash,
-              blockHeight: tx.block_height,
-              blockTime: tx.block_time,
-            };
+            /* datum we can't decode — still show the event */
           }
-        }),
-      );
 
+          return {
+            type,
+            txHash: tx.tx_hash,
+            blockHeight: tx.block_height ?? null,
+            blockTime: tx.block_time ?? null,
+            lovelace,
+            journalRef: terms?.journalRef ?? null,
+            initiatorHash: terms?.initiator.hash ?? null,
+            beneficiaryHash: terms?.beneficiary.hash ?? null,
+            initiatorPayout: terms?.initiatorPayout ?? null,
+            beneficiaryPayout: terms?.beneficiaryPayout ?? null,
+            deadlineMs: terms ? Number(terms.deadlineMs) : null,
+            feeBps: terms ? Number(terms.feeBps) : null,
+          };
+        } catch {
+          return null;
+        }
+      });
+
+      const journal = events.filter((e) => e !== null);
       return { journal, count: journal.length };
     } catch (err) {
       app.log.error(err);
