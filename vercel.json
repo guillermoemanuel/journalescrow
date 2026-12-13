@@ -1,5 +1,4 @@
-{
-  "$comment": "Vercel config for the React frontend (frontend/). The BFF runs on Render; /api/* is rewritten there so the browser stays same-origin. Set `destination` to your actual Render URL (Render → journalescrow-bff → Copy URL). See README 'Hosting (Vercel + Render)'.",
+{  
   "installCommand": "echo 'Dependencies are installed inside buildCommand (repo root has no package.json)'",
   "buildCommand": "cd frontend && npm install --no-fund --no-audit && npm run build",
   "outputDirectory": "frontend/dist",
