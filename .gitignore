@@ -50,3 +50,6 @@ Thumbs.db
 
 # Live demo journal
 backend/data/
+
+# Source declaration files are NOT build artifacts — keep them in the repo
+!frontend/src/**/*.d.ts
