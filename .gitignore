@@ -30,9 +30,11 @@ off-chain/src/*.d.ts.map
 node_modules/
 
 # Environment
+# .env holds the provider key and local connection details: never commit it.
+# Commit only the .env.example templates.
+.env
 .env.local
-# The off-chain secrets file (MNEMONIC). The root .env is the shared
-# connection seam and is committed.
+# The off-chain secrets file (MNEMONIC).
 off-chain/.env
 
 # IDE
@@ -45,11 +47,5 @@ off-chain/.env
 .DS_Store
 Thumbs.db
 
-# Local artifacts (never commit zips / backups)
-*.zip
-
 # Live demo journal
 backend/data/
-
-# Source declaration files are NOT build artifacts — keep them in the repo
-!frontend/src/**/*.d.ts

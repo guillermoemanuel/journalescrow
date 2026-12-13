@@ -2,6 +2,8 @@
 
 A non-custodial conditional escrow dApp on Cardano Preprod, built with Aiken + MeshJS.
 
+[Versión en español](README-es.md)
+
 ## Overview
 
 Journal Escrows enables conditional value transfers with three terminal branches:
@@ -26,11 +28,25 @@ journalescrow/
 
 ## Quick Start
 
+Prerequisites: [just](https://github.com/casey/just), Aiken v1.1.24, Node 22.
+
 ```bash
+# 1. Configure (both files are gitignored; never commit real keys)
+cp .env.example .env                              # add BLOCKFROST_API_KEY (or DEMETER_API_KEY) for preprod
+cp off-chain/.env.example off-chain/.env.local    # test-wallet MNEMONIC and FEE_SINK_ADDRESS
+
+# 2. Build and test
 just build    # Build all components (on-chain first)
-just test     # Run all tests
+just test     # Aiken tests, off-chain tests and the devnet end-to-end test
 just clean    # Remove build artifacts
+
+# 3. Run the app against preprod (single command)
+just frontend # Backend (Fastify) on :3001 + frontend (Vite) on :5173
 ```
+
+Then open <http://localhost:5173> and connect a CIP-30 wallet on Preprod. The
+frontend talks to the backend through the `/api` proxy, and the backend uses the
+preprod provider key from `.env`, so no key is ever shipped to the browser.
 
 ## CLI Usage
 
@@ -90,8 +106,8 @@ The repo ships ready-to-use configs for both hosts (no CLIs required):
 
 | Piece | Host | Config | URL |
 |-------|------|--------|-----|
-| BFF (Fastify, builds & submits txs) | **Render** | [`render.yaml`](render.yaml) | `https://journalescrow-bff.onrender.com` |
-| Frontend (React + Vite) | **Vercel** | [`vercel.json`](vercel.json) | your `*.vercel.app` project |
+| BFF (Fastify, builds & submits txs) | **Render** | [`render.yaml`](render.yaml) | <https://journalescrow-bff.onrender.com> |
+| Frontend (React + Vite) | **Vercel** | [`vercel.json`](vercel.json) | <https://journalescrows-ruby.vercel.app> |
 
 ### 1. Render (deploy the BFF first)
 
@@ -141,7 +157,7 @@ both signatures on the same transaction. The BFF orchestrates the hand-off:
 1. **A (initiator)** clicks *Request cancel* → the BFF builds the unsigned tx (A
    pays fees + collateral), A signs it with `signTx` (partial witness set), and
    the tx + witness set is **parked in the BFF** (`POST /api/escrows/cancel/pending`).
-2. **B (beneficiary)** sees a global badge in the "My escrows" tab —
+2. **B (beneficiary)** sees a global badge in the Dashboard —
    *“🤝 Cancel pending — your co-sign needed”* (or *“⏳ Cancel requested — waiting
    for the other party”* if A is still holding it) — and can approve from the
    escrow detail view, which polls every 4 s.
@@ -162,33 +178,20 @@ Notes:
   only when both sides are demo wallets; external-beneficiary cancel requests are
   rejected with a clear 400.
 
-## Frontend: Workspace UI + In-Row Actions + Chain Journal
+## Dashboard: In-Row Actions + Journal
 
-The frontend is a small **workspace shell** (Tailwind v4 design tokens,
-DM Sans / Manrope, lucide icons, sonner toasts, Radix dialogs) with a
-sidebar:
+Two frontend features on top of the same BFF, shared by the detail view and the
+Dashboard so the permission logic lives in one place
+(`frontend/src/hooks/useEscrowActions.ts`):
 
-- **Overview** — landing when no wallet is connected; with a wallet it shows
-  portfolio metrics (total locked, active count, next refund deadline) and a
-  top-5 table (your escrows first).
-- **My escrows** — the dashboard, with the in-row action buttons below.
-- **Transaction journal** — the full on-chain history (below).
-- **Create escrow** — the tool to lock a new escrow.
-
-Live demo sessions (`?live=initiator` / `?live=beneficiary`) take over the
-main area with their own UI.
-
-Two features share one hook (`frontend/src/hooks/useEscrowActions.ts`) so the
-permission logic lives in a single place:
-
-- **Row action buttons.** Each active-escrow card in the "My escrows" tab
-  carries compact 🚀 / ⏰ / 🤝 buttons that run the full build → sign → submit
-  flow in-row (the card's click-through to the detail view still works
-  unchanged — the buttons stop propagation). The same `getPermissions` matrix
-  drives the enable/disable state; a co-signed *cancel requested* badge, a
-  live "building…" indicator, the 4 s pending-cancel poll and a 5 s deadline
-  tick all come from the hook. On success the spent escrow drops off the list
-  and a green banner links the new tx to Cardanoscan.
+- **Row action buttons.** Each active-escrow card in the Dashboard now carries
+  compact 🚀 / ⏰ / 🤝 buttons that run the full build → sign → submit flow
+  in-row (the card's click-through to the detail view still works unchanged —
+  the buttons stop propagation). The same `getPermissions` matrix drives the
+  enable/disable state; a co-signed *cancel requested* badge, a live "building…"
+  indicator, the 4 s pending-cancel poll and a 5 s deadline tick all come from
+  the hook. On success the spent escrow drops off the list and a green banner
+  links the new tx to Cardanoscan.
 - **Journal view** (`frontend/src/components/Journal.tsx`). A chain-based view
   of the **full escrow history** — not just what is still active — fed by the
   rewritten `GET /api/journal`. Each event is decoded server-side from the
@@ -199,21 +202,28 @@ permission logic lives in a single place:
   An "Only mine" filter (on by default) keeps the long history to your own
   escrows; the list auto-refreshes every 10 s.
 
-All tabs stay visible in the sidebar at all times; when no wallet is
-connected, "My escrows" / "Transaction journal" / "Create escrow" show a
-connect panel instead of data, and Overview shows its landing. Live demo
-mode (`?live=`) keeps its own sessions and UI.
+The Journal menu item appears only when a CIP-30 wallet is connected (live
+demo mode keeps its own `?live=` sessions).
 
 ## Configuration
 
-Copy `off-chain/.env.example` to `off-chain/.env.local` and fill in:
+Two templates, both copied to gitignored files:
+
+| Template | Copy to | Purpose |
+|----------|---------|---------|
+| `.env.example` | `.env` | Network, **preprod provider key** (`BLOCKFROST_API_KEY` or `DEMETER_API_KEY`), CORS/port, optional live-demo flag |
+| `off-chain/.env.example` | `off-chain/.env.local` | `MNEMONIC` (throwaway test wallet), `FEE_SINK_ADDRESS`, optional `BENEFICIARY_MNEMONIC` |
 
 ```bash
+# off-chain/.env.local
 DEMETER_API_KEY=<your-demeter-key>       # or BLOCKFROST_API_KEY
 MNEMONIC=<your-mnemonic>
 FEE_SINK_ADDRESS=<treasury-address>      # Must be DIFFERENT from wallet change address
 # BENEFICIARY_MNEMONIC=<second-mnemonic> # Optional, for CLI cancel co-signing
 ```
+
+Use throwaway test wallets only. `LIVE_MODE` (server-side demo wallets) is off
+unless you set `LIVE_MODE=true`; keep it off on any public deployment.
 
 ## On-chain: Aiken
 
@@ -232,6 +242,13 @@ just -f off-chain/Justfile test
 ## Specification
 
 See `spec/0001-protocol-spec.md` for the EARS specification (18 requirements).
+
+## Pitch
+
+Business case and revenue model:
+
+- English: [`pitch/journal-escrows-pitch.pdf`](pitch/journal-escrows-pitch.pdf)
+- Español: [`pitch/journal-escrows-pitch-es.pdf`](pitch/journal-escrows-pitch-es.pdf)
 
 ## Team
 
