@@ -332,15 +332,6 @@ PROVIDER_KEY="blockfrost|koios key"
 
 ---
 
-## Notes for Agents
-
-- **Always** read `spec/0001-protocol-spec.md` before touching validator or builder code.
-- **Never** commit secrets. `.env.local` is gitignored; `.env.example` is the template.
-- **Run** `just test` before any push. Green = good.
-- **Preprod addresses** in README are the ultimate proof of completion.
-- **Pitch PDF** must be in final commit (or uploaded by 15 Dec 18:00 if shortlisted).
-
 ---
 
 *Last updated: 2026-12-12 (workspace restyle entry; frontend stack + Git rows refreshed)*
-*Next review: after deploy (Vercel + Render) and pitch delivery*
