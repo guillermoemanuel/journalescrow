@@ -45,5 +45,8 @@ off-chain/.env
 .DS_Store
 Thumbs.db
 
+# Local artifacts (never commit zips / backups)
+*.zip
+
 # Live demo journal
 backend/data/

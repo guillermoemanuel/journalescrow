@@ -80,6 +80,9 @@ addresses (`addr_test1q…`), confirmed via Blockfrost output inspection.
 | Create (for Cancel) | `e55a1a99a451527ccb8daacbc8f9cd4e515f591fb22284abbf17562f40e7fa86` | `5521705` |
 | Cancel (both signers) | `4c6b9892041ee5c0631eaacabc7d1888ccf97a5d98a59f00f42106424c7050d5` | `5521710` |
 | Active demo escrow | `6364ed7e75218afb70c2cc4d3e6c58acdcca870cdfaaf9a767dfa545aa808b57` | `5521715` |
+| Create (real wallet) | `ef55bf6e554722beae5632695271052cf004cc57a792d347dacbd640a06483eb` | `5521852` |
+| Release (real wallet, 6.9825 tADA paid) | `42e1985286a9919e4dbaba264790603cb3da19c6affde3fdad362136421bca29` | `5521863` |
+
 
 ## Hosting (Vercel + Render)
 
@@ -138,7 +141,7 @@ both signatures on the same transaction. The BFF orchestrates the hand-off:
 1. **A (initiator)** clicks *Request cancel* → the BFF builds the unsigned tx (A
    pays fees + collateral), A signs it with `signTx` (partial witness set), and
    the tx + witness set is **parked in the BFF** (`POST /api/escrows/cancel/pending`).
-2. **B (beneficiary)** sees a global badge in the Dashboard —
+2. **B (beneficiary)** sees a global badge in the "My escrows" tab —
    *“🤝 Cancel pending — your co-sign needed”* (or *“⏳ Cancel requested — waiting
    for the other party”* if A is still holding it) — and can approve from the
    escrow detail view, which polls every 4 s.
@@ -158,6 +161,48 @@ Notes:
 - Live demo mode (`?live=initiator` / `?live=beneficiary`) complements the cancel
   only when both sides are demo wallets; external-beneficiary cancel requests are
   rejected with a clear 400.
+
+## Frontend: Workspace UI + In-Row Actions + Chain Journal
+
+The frontend is a small **workspace shell** (Tailwind v4 design tokens,
+DM Sans / Manrope, lucide icons, sonner toasts, Radix dialogs) with a
+sidebar:
+
+- **Overview** — landing when no wallet is connected; with a wallet it shows
+  portfolio metrics (total locked, active count, next refund deadline) and a
+  top-5 table (your escrows first).
+- **My escrows** — the dashboard, with the in-row action buttons below.
+- **Transaction journal** — the full on-chain history (below).
+- **Create escrow** — the tool to lock a new escrow.
+
+Live demo sessions (`?live=initiator` / `?live=beneficiary`) take over the
+main area with their own UI.
+
+Two features share one hook (`frontend/src/hooks/useEscrowActions.ts`) so the
+permission logic lives in a single place:
+
+- **Row action buttons.** Each active-escrow card in the "My escrows" tab
+  carries compact 🚀 / ⏰ / 🤝 buttons that run the full build → sign → submit
+  flow in-row (the card's click-through to the detail view still works
+  unchanged — the buttons stop propagation). The same `getPermissions` matrix
+  drives the enable/disable state; a co-signed *cancel requested* badge, a
+  live "building…" indicator, the 4 s pending-cancel poll and a 5 s deadline
+  tick all come from the hook. On success the spent escrow drops off the list
+  and a green banner links the new tx to Cardanoscan.
+- **Journal view** (`frontend/src/components/Journal.tsx`). A chain-based view
+  of the **full escrow history** — not just what is still active — fed by the
+  rewritten `GET /api/journal`. Each event is decoded server-side from the
+  inline datum and classified by its redeemer hash into `created` / `released`
+  / `refunded` / `cancelled` (with an `unwound (refund/cancel)` fallback). Rows
+  show time, type, amount, journal ref, your role, the block height and a
+  **Cardanoscan** link (`https://preprod.cardanoscan.io/transaction/{hash}`).
+  An "Only mine" filter (on by default) keeps the long history to your own
+  escrows; the list auto-refreshes every 10 s.
+
+All tabs stay visible in the sidebar at all times; when no wallet is
+connected, "My escrows" / "Transaction journal" / "Create escrow" show a
+connect panel instead of data, and Overview shows its landing. Live demo
+mode (`?live=`) keeps its own sessions and UI.
 
 ## Configuration
 

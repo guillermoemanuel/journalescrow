@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { toast } from "sonner";
+import { useEffect, useState } from "react";
 
 interface CreateEscrowProps {
   onSuccess: () => void;
@@ -46,6 +47,10 @@ export function CreateEscrow({ onSuccess, wallet }: CreateEscrowProps) {
   const [status, setStatus] = useState<"idle" | "building" | "success" | "error">("idle");
   const [txHash, setTxHash] = useState("");
   const [error, setError] = useState("");
+  useEffect(() => {
+    if (status === "error" && error) toast.error(error);
+    if (status === "success") toast.success("Escrow created on-chain");
+  }, [status, error]);
 
   const handleBeneficiaryChange = (value: string) => {
     setBeneficiary(value);
@@ -124,9 +129,7 @@ export function CreateEscrow({ onSuccess, wallet }: CreateEscrowProps) {
         <p className="text-[var(--secondary-foreground)] mb-4">
           Your escrow has been locked on-chain.
         </p>
-        <p className="text-sm font-mono bg-[var(--muted)] p-3 rounded mb-6 break-all">
-          {txHash}
-        </p>
+        <p className="text-sm font-mono bg-[var(--muted)] p-3 rounded mb-6 break-all">{txHash}</p>
         <button onClick={onSuccess} className="btn btn-primary">
           View Dashboard
         </button>
@@ -140,24 +143,28 @@ export function CreateEscrow({ onSuccess, wallet }: CreateEscrowProps) {
 
       <form onSubmit={handleSubmit} className="space-y-5">
         <div>
-          <label className="label">Beneficiary Address</label>
+          <label className="label" htmlFor="beneficiary">
+            Beneficiary Address
+          </label>
           <input
+            id="beneficiary"
             type="text"
-            className={`input ${beneficiaryError ? "border-red-500 focus:border-red-500" : ""}`}
+            className={`input ${beneficiaryError ? "border-destructive focus:border-destructive" : ""}`}
             placeholder="addr_test1... or addr1..."
             value={beneficiary}
             onChange={(e) => handleBeneficiaryChange(e.target.value)}
             required
           />
-          {beneficiaryError && (
-            <p className="mt-1 text-xs text-red-400">{beneficiaryError}</p>
-          )}
+          {beneficiaryError && <p className="mt-1 text-xs text-destructive">{beneficiaryError}</p>}
         </div>
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="label">Amount (ADA)</label>
+            <label className="label" htmlFor="amount">
+              Amount (ADA)
+            </label>
             <input
+              id="amount"
               type="number"
               className="input"
               min="1"
@@ -168,8 +175,11 @@ export function CreateEscrow({ onSuccess, wallet }: CreateEscrowProps) {
             />
           </div>
           <div>
-            <label className="label">Fee (bps)</label>
+            <label className="label" htmlFor="fee">
+              Fee (bps)
+            </label>
             <input
+              id="fee"
               type="number"
               className="input"
               min="0"
@@ -181,8 +191,11 @@ export function CreateEscrow({ onSuccess, wallet }: CreateEscrowProps) {
         </div>
 
         <div>
-          <label className="label">Deadline (hours)</label>
+          <label className="label" htmlFor="deadline">
+            Deadline (hours)
+          </label>
           <input
+            id="deadline"
             type="number"
             className="input"
             min="1"
@@ -193,8 +206,11 @@ export function CreateEscrow({ onSuccess, wallet }: CreateEscrowProps) {
         </div>
 
         <div>
-          <label className="label">Journal Reference (optional)</label>
+          <label className="label" htmlFor="reference">
+            Journal Reference (optional)
+          </label>
           <input
+            id="reference"
             type="text"
             className="input"
             placeholder="my-journal-entry"
@@ -205,16 +221,12 @@ export function CreateEscrow({ onSuccess, wallet }: CreateEscrowProps) {
         </div>
 
         {status === "error" && (
-          <div className="p-3 rounded bg-red-500/10 border border-red-500/30 text-red-400 text-sm">
+          <div className="p-3 rounded bg-destructive/10 border border-destructive/30 text-destructive text-sm">
             {error}
           </div>
         )}
 
-        <button
-          type="submit"
-          disabled={status === "building"}
-          className="btn btn-primary w-full"
-        >
+        <button type="submit" disabled={status === "building"} className="btn btn-primary w-full">
           {status === "building" ? "Building transaction..." : "Create Escrow"}
         </button>
       </form>

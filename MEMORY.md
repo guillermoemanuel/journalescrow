@@ -186,6 +186,61 @@
 - **README**: new "Hosting (Vercel + Render)" section with step-by-step
   deploy + secret setup.
 
+### 2026-12-12 — Real-Wallet e2e + In-Row Actions & Chain Journal
+- **Real-wallet e2e verified on Preprod** (external CIP-30 wallet, *not* the
+  demo mnemonics): Create `ef55bf6e…` (block `5521852`, 7 tADA, journalRef
+  "prueba fondo en billetera real") → Release `42e19852…` (5521863) paid
+  **6.9825 tADA** to the real wallet's base address; the fee sink kept the
+  min-ADA floor. The deposit initially looked "missing" — it was a wallet-sync
+  delay, not a bug (user confirmed).
+- **In-row Dashboard actions** (`frontend/src/hooks/useEscrowActions.ts`): the
+  whole build→sign→submit flow (single- and two-party cancel, 4 s pending poll,
+  5 s deadline tick, permission matrix) extracted into one hook shared by the
+  detail view (`EscrowActions`) and each Dashboard row (compact 🚀/⏰/🤝 buttons,
+  `stopPropagation`, refetch + Cardanoscan banner on success). The click-through
+  expanded detail is unchanged.
+- **Chain-based Journal** (`frontend/src/components/Journal.tsx` + rewritten
+  `GET /api/journal`): full on-chain history decoded server-side (datum + type
+  `created | released | refunded | cancelled`), "Only mine" filter **on by
+  default**, 10 s poll. Spends are classified by the **redeemer's Plutus Data
+  hash** — the on-chain `Action` enum carries no payload, so each constructor
+  encodes to a constant (Release `d87980` / Refund `d87a80` / Cancel `d87b80`)
+  and hashes to a fixed blake2b-256 (verified against known txs). Fallback
+  counts vkey witnesses (2 ⇒ co-signed cancel) then labels `unwound
+  (refund/cancel)`.
+- **Cardanoscan links** (`https://preprod.cardanoscan.io/transaction/{hash}`)
+  shared from `frontend/src/lib/explorer.ts` in the Dashboard detail, every
+  Journal row, and the LiveView notice.
+- **Docs**: README verified-tx rows + new "Dashboard: In-Row Actions + Journal"
+  section (later retitled to "Frontend: Workspace UI + In-Row Actions + Chain
+  Journal" after the restyle). No validator/spec change (this feature set
+  touches no on-chain code).
+- **Tests**: backend `tsc --noEmit` + frontend `tsc --noEmit` green; `GET
+  /api/journal` returned 15 decoded events classified correctly (4 released /
+  8 created / 2 cancelled / 1 refunded).
+
+### 2026-12-12 — Frontend Restyle: Workspace Shell (user)
+- **User restyle** (agent-reviewed): the frontend became a "workspace" shell —
+  sidebar (**Overview** / **My escrows** / **Transaction journal** + a
+  **Create escrow** tool + Preferences/Help Radix dialogs), topbar with
+  breadcrumb + network badge + `WalletConnect`, trust footer.
+- **New components**: `Overview.tsx` (landing when disconnected; when
+  connected, portfolio metrics — total locked / active / next refund deadline —
+  plus a top-5 table, mine first) and `LoadingSkeleton.tsx`.
+- **Design system**: Tailwind v4 `@theme inline` tokens; new semantic colors
+  (`--success`, `--warning`, `--violet`) replaced ad-hoc hex classes across
+  all components; DM Sans (UI) + Manrope (display) via Google Fonts; own
+  favicon; new deps `lucide-react`, `sonner` (toasts),
+  `@radix-ui/react-dialog`.
+- **UX polish**: `LiveView` fatal message is now public-facing (no `.env`
+  details); toasts replace inline notices in CreateEscrow / LiveView /
+  Journal / Dashboard.
+- **Notes**: `frontend-refactor.zip` at the repo root is a local artifact —
+  added `*.zip` to `.gitignore`, never commit it. JS bundle 85 → 114 KB gzip
+  (new deps; acceptable for the demo).
+- **Verified**: `tsc --noEmit` + `npm run build` green after the restyle.
+
+
 ---
 
 ## Current Technical State
@@ -197,11 +252,11 @@
 | **Blueprint** | ✅ Synced | `blueprint/plutus.json` has 2 validators |
 | **Tests** | ✅ Green | 21 on-chain + 5 off-chain |
 | **Preprod deploy** | ✅ Verified | `addr_test1wq6hs5fehvhpdy3xpykc79p427rlhlgw2pc6x70lp5f86rqt7t8qw` (Create/Release/Refund/Cancel verified on 7-field datum; payouts land on base addresses) |
-| **Frontend** | ✅ Done | React 19 + Vite + Tailwind + shadcn/ui; CIP-30 + Live mirror mode + role-aware UI + Dashboard cancel badge |
-| **BFF (Fastify)** | ✅ Done | REST + WS journal; tx builders (create/release/refund/cancel), two-party cancel hand-off (persisted), `/live/*` demo mode |
+| **Frontend** | ✅ Done | React 19 + Vite + Tailwind v4 tokens; workspace shell (sidebar Overview / My escrows / Transaction journal / Create), Overview metrics, in-row actions, chain Journal, Cardanoscan links, lucide/sonner/Radix; CIP-30 + Live mirror mode |
+| **BFF (Fastify)** | ✅ Done | REST + WS journal; tx builders (create/release/refund/cancel), two-party cancel hand-off (persisted), decoded chain journal with redeemer classification, `/live/*` demo mode |
 | **`just frontend`** | ✅ Done | Single-command dev (concurrent vite + tsx backend) |
 | **`.env.example`** | ✅ Verified | Root + off-chain templates complete (network, chain keys, LIVE_MODE, mnemonics) |
-| **Git** | ✅ Pushed | `f6b6ef1` on `main` → `https://github.com/guillermoemanuel/journalescrow` |
+| **Git** | ✅ Local | `6b2be4d` on `main` (feat `f4599eb` + style `6b2be4d`, 2 ahead of `2401023`); remote `https://github.com/guillermoemanuel/journalescrow` — **push, then take the submission SHA after your last commit** |
 | **Deploy configs** | ✅ Prepared | `render.yaml` (BFF, aiken-in-build, secrets sync:false) + `vercel.json` (frontend, /api rewrites); awaiting user's manual deploy |
 | **Pitch PDF** | 👤 User-owned | 8 slides + 3-min demo video, business model + profitability (due 15 Dec 18:00 UTC) — user builds it in their own tooling |
 | **README** | ✅ Updated | Addresses, verified txs, commands, `.env.example`, two-party cancel flow |
@@ -287,5 +342,5 @@ PROVIDER_KEY="blockfrost|koios key"
 
 ---
 
-*Last updated: 2026-12-12 (two-party cancel persistence + Dashboard badge; commit pending)*
+*Last updated: 2026-12-12 (workspace restyle entry; frontend stack + Git rows refreshed)*
 *Next review: after deploy (Vercel + Render) and pitch delivery*
